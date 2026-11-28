@@ -80,6 +80,10 @@ To switch to USB Configuration 2 (6 playback / 8 capture channels):
 for t in tests/test_*.py; do python3 "$t" || break; done
 ```
 
+## Disclaimer
+
+This is an unofficial, reverse-engineered tool not affiliated with or endorsed by Steinberg or Yamaha. It sends undocumented MIDI SysEx commands and bulk writes directly to the hardware. Use at your own risk: the author is not responsible for any damage, data loss, or malfunction caused to your hardware.
+
 ## License & Acknowledgements
 
 Licensed under **GPL-3.0-or-later** (see [`LICENSE`](LICENSE)).
