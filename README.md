@@ -21,21 +21,31 @@ Steinberg's `dspMixFx` application is Windows/macOS-only and does not run under 
 
 ## Quick Start
 
+### Arch Linux (AUR)
+
+```sh
+paru -S ur22c-control    # or yay -S ur22c-control
+```
+
+This installs `urmixer`, `urfx`, `urproto`, `ur22c-pipewire-install`, desktop entries, and the udev rule. Run directly:
+
+```sh
+urmixer
+urfx
+urmixer --offline
+```
+
+### From Source
+
 Install dependencies (`python-rtmidi` for runtime; `pyte` for the test suite):
 
 ```sh
 pip install -r requirements.txt
-```
-
-Run the TUIs (add `--offline` to try them without hardware):
-
-```sh
 python3 urmixer.py
 python3 urfx.py
-python3 urmixer.py --offline
 ```
 
-Query or set parameters from the command line:
+Query or set parameters from the command line (`urproto` if installed via AUR, or `python3 urproto.py`):
 
 ```sh
 python3 urproto.py --list-parameters -u mixer -v
@@ -49,14 +59,17 @@ By default on Linux, the UR22C boots into USB Configuration 1 (class-compliant 2
 
 To switch to USB Configuration 2 (6 playback / 8 capture channels):
 
-1. Install the `snd-usb-audio` patch if your distribution kernel does not include the UR22C quirk yet: see [`ur22c-dkms`](https://github.com/ray-powered/ur22c-dkms).
+1. Install the `snd-usb-audio` patch if your distribution kernel does not include the UR22C quirk yet: `paru -S ur22c-dkms` on Arch, or see [`ur22c-dkms`](https://github.com/ray-powered/ur22c-dkms).
 2. Enable USB Configuration 2 via udev (see [`udev/README.md`](udev/README.md)):
+   - **AUR**: toggle `Card mode` in `urmixer` Settings (`S`), or run `sudo /usr/share/ur22c-control/udev/vendor-config.sh on`
+   - **Source**:
+     ```sh
+     cd udev && sudo ./install.sh --now
+     ```
+3. Install the PipeWire / WirePlumber multi-bus split as your regular user (see [`pipewire/README.md`](pipewire/README.md)):
    ```sh
-   cd udev && sudo ./install.sh --now
-   ```
-3. Install the PipeWire / WirePlumber multi-bus split (see [`pipewire/README.md`](pipewire/README.md)):
-   ```sh
-   cd pipewire && ./install.sh --now
+   ur22c-pipewire-install --now       # AUR
+   cd pipewire && ./install.sh --now  # source
    ```
 
 ## Project Layout
