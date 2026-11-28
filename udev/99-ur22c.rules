@@ -1,0 +1,19 @@
+# Steinberg UR22C (0499:172f): select USB configuration based on /etc/ur22c/vendor-mode.
+#
+# Requires patched snd-usb-audio kernel module (see ur22c-alsa-patches).
+# If /etc/ur22c/vendor-mode exists, switch to Configuration 2 (6 out / 8 in vendor multi-bus).
+# If /etc/ur22c/vendor-mode does not exist, switch to Configuration 1 (class-compliant).
+
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", \
+  ATTR{idVendor}=="0499", ATTR{idProduct}=="172f", \
+  ATTR{bNumConfigurations}=="2", \
+  TEST=="/etc/ur22c/vendor-mode", \
+  ATTR{bConfigurationValue}!="2", \
+  ATTR{bConfigurationValue}="2"
+
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", \
+  ATTR{idVendor}=="0499", ATTR{idProduct}=="172f", \
+  ATTR{bNumConfigurations}=="2", \
+  TEST!="/etc/ur22c/vendor-mode", \
+  ATTR{bConfigurationValue}!="1", \
+  ATTR{bConfigurationValue}="1"

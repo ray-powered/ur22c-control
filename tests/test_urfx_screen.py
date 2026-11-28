@@ -1,0 +1,829 @@
+#!/usr/bin/env python3
+'''Drive urfx.py in a pty and read the screen it actually draws.
+
+    python3 tests/test_urfx_screen.py
+
+Runs against --offline, so it needs no hardware and writes to nothing.
+
+The pty and pyte plumbing is tests/test_harness.py's - see the long note
+at the top of that file for why a curses screen has to be replayed into a
+grid to be judged at all, and for why the arrow keys have to be SS3 and not
+CSI.  Only the program being driven is different.
+
+What is under test here is the thing urfx exists for: that moving the cursor
+and changing a value are two separate acts.  In urengine.py an arrow key is a
+write, so "did the cursor move" and "did the device change" are the same
+question.  Here they are not, and every check below is one half or the other:
+
+  * left and right walk a row of knobs and write nothing
+  * enter picks a knob up; the arrows then move a number that has not been
+    sent, and the cached value stays where it was
+  * esc puts it back and sends nothing; enter sends it once
+  * u returns a cell to what it read when the unit was opened, and the
+    status line counts what has moved
+
+The footer is the cursor's witness: it names the parameter under the cursor,
+its id and its raw value, so "the cursor moved" and "the value did not" are
+both readable off one line.  While a cell is held that line says HELD and
+carries `from -> to`, which is the pending value that has not gone out.
+'''
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..'))
+sys.path.insert(0, HERE)
+
+from harness import (Tui, check, FAILURES,  # noqa: E402
+                               UP, DOWN, LEFT, RIGHT)
+import urfx  # noqa: E402
+
+
+class Fx(Tui):
+    prog = 'urfx.py'
+
+    def goto_unit(self, name):
+        """Use the hierarchy rather than relying on the removed flat tabs."""
+        if name == 'morphing':
+            # Other pages > Sweet Spot Preset Editor > Input 1 > Edit current
+            self.send('mjjjj\rj\r\rj\r', 1.4)
+        elif name == 'mixer':
+            # Other pages > Mixer; STREAMING now precedes Other pages.
+            self.send('mjjjj\r\r', 1.2)
+        elif name == 'chstrip':
+            # Input 1 > loaded Ch.Strip > Live controls
+            self.send('m\r\r\r', 1.0)
+        elif name == 'mbcomp':
+            # STREAMING > MAIN > selected M.B.Comp settings.
+            self.send('mjjj\rjj\r\r', 1.3)
+        else:
+            return False
+        labels = {'morphing': 'Snapshot ', 'mixer': 'Other pages > Mixer',
+                  'chstrip': '> Ch.Strip', 'mbcomp': 'MAIN > M.B.Comp'}
+        return labels[name] in self.lines()[0]
+
+
+def foot(t):
+    """The footer line: what the cursor is on, and what it reads."""
+    for line in t.lines():
+        bare = line.strip()
+        if bare.startswith('HELD ') or bare.startswith('SWEET SPOT DATA '):
+            # The preset cell has no id to report - it is not a parameter -
+            # so it gets a line of its own shape.
+            return bare
+        if '  id ' in line:
+            # Not `and ' raw '`: a cell urfx refuses to pick up has no raw
+            # value on the line, only its name, its id and the reason.
+            return bare
+    return ''
+
+
+def name_at(t):
+    line = foot(t)
+    if line.startswith('HELD '):
+        return line.split()[1]
+    if line.startswith('SWEET SPOT DATA '):
+        return 'SweetSpot'
+    return line.split()[0] if line else ''
+
+
+def raw_at(t):
+    """The raw value the footer reports for the cell under the cursor."""
+    parts = foot(t).split()
+    if 'raw' in parts:
+        return parts[parts.index('raw') + 1]
+    return ''
+
+
+def pending(t):
+    """The value a held cell would be sent to, or None if nothing is held."""
+    line = foot(t)
+    if not line.startswith('HELD '):
+        return None
+    # A footer caught half-drawn has the HELD prefix and not yet the arrow,
+    # and splitting on a separator that is not there yet gives one element -
+    # so [1] raises instead of this returning "nothing pending", and the
+    # raise takes the rest of the file with it.  Same shape as the NoteC
+    # crash in test_harness.py.
+    parts = line.split('->')
+    if len(parts) < 2 or not parts[1].split():
+        return None
+    return parts[1].split()[0]
+
+
+def status(t):
+    return t.lines()[-1]
+
+
+def walk_to(t, want, keys, limit=12):
+    """Press keys until the cursor is on `want`.  Returns whether it got there."""
+    for _ in range(limit):
+        if name_at(t) == want:
+            return True
+        t.send(keys, 0.25)
+    return name_at(t) == want
+
+
+def test_arrows_move_and_do_not_write():
+    """Left and right walk the row of knobs.  In a browser that writes on every arrow they would adjust."""
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        check('the panel opens with the cursor on something',
+              name_at(t) != '', foot(t))
+        ok = walk_to(t, 'CompRelease', DOWN)
+        check('down reaches the compressor knob row', ok, foot(t))
+
+        before = raw_at(t)
+        t.send(LEFT, 0.3)
+        check('left moves to the knob drawn next to it',
+              name_at(t) == 'CompAttack', foot(t))
+        t.send(LEFT, 0.3)
+        check('and again, to the one next to that',
+              name_at(t) == 'CompDrive', foot(t))
+        t.send(RIGHT, 0.3)
+        check('right comes back the way it went',
+              name_at(t) == 'CompAttack', foot(t))
+        t.send(RIGHT, 0.3)
+        check('and back to where it started',
+              name_at(t) == 'CompRelease', foot(t))
+        check('four arrow presses wrote nothing', raw_at(t) == before,
+              'raw %s, was %s' % (raw_at(t), before))
+        check('and the status line has nothing to report',
+              '->' not in status(t), status(t))
+    finally:
+        t.close()
+
+
+def test_the_cursor_crosses_a_section_boundary():
+    """Nothing to the right inside this section, so it leaves the section."""
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        ok = walk_to(t, 'CompKnee', DOWN)
+        check('down reaches the knee switch', ok, foot(t))
+        t.send(RIGHT, 0.3)
+        check('right leaves the compressor for the section beside it',
+              name_at(t).startswith('CompSideCh'), foot(t))
+    finally:
+        t.close()
+
+
+def test_enter_picks_it_up_and_esc_puts_it_back():
+    """Pick up, hear each step, esc writes the opened value back."""
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        walk_to(t, 'CompRelease', DOWN)
+        before = raw_at(t)
+        t.send('\r', 0.4)
+        check('enter picks the cell up', foot(t).startswith('HELD'), foot(t))
+        check('and the footer says how to put it back',
+              'esc puts it back' in foot(t), foot(t))
+
+        t.send(RIGHT, 0.3)
+        t.send(RIGHT, 0.3)
+        check('the arrows move the value',
+              pending(t) == str(int(before) + 2),
+              '%s -> %s' % (before, pending(t)))
+        check('and each step is already written',
+              (foot(t).split()[2:3] or [None])[0] == pending(t), foot(t))
+
+        t.send('\x1b', 0.5)
+        check('esc lets go', not foot(t).startswith('HELD'), foot(t))
+        check('the value is back where it was', raw_at(t) == before,
+              'raw %s, was %s' % (raw_at(t), before))
+        check('and it says it put it back', 'put back' in status(t),
+              status(t))
+    finally:
+        t.close()
+
+
+def test_enter_again_lets_go():
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        walk_to(t, 'CompRelease', DOWN)
+        before = raw_at(t)
+        t.send('\r', 0.4)
+        t.send(RIGHT, 0.3)
+        t.send('\r', 0.5)
+        check('the arrow already wrote it', raw_at(t) == str(int(before) + 1),
+              'raw %s, was %s' % (raw_at(t), before))
+        check('enter just lets go',
+              'left at' in status(t) or not foot(t).startswith('HELD'),
+              status(t))
+        check('nothing is held any more', not foot(t).startswith('HELD'),
+              foot(t))
+    finally:
+        t.close()
+
+
+def test_u_puts_a_cell_back():
+    """Not an undo stack - the write went out.  This is the way back."""
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        walk_to(t, 'CompRelease', DOWN)
+        opened = raw_at(t)
+        t.send('\r', 0.4)
+        t.send(RIGHT, 0.3)
+        t.send(RIGHT, 0.3)
+        t.send('\r', 0.5)
+        check('two steps up from what the unit was opened with',
+              raw_at(t) == str(int(opened) + 2), raw_at(t))
+
+        t.pump(4.6)      # let the status line fall back to the default
+        check('the status line counts what has moved',
+              '1 changed since opened' in status(t), status(t))
+
+        t.send('u', 0.5)
+        check('u puts the cell back', raw_at(t) == opened,
+              'raw %s, opened at %s' % (raw_at(t), opened))
+        t.pump(4.6)
+        check('and the count goes with it',
+              'changed since opened' not in status(t), status(t))
+    finally:
+        t.close()
+
+
+def test_the_table_marks_what_has_moved():
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        walk_to(t, 'CompRelease', DOWN)
+        opened = raw_at(t)
+        t.send('\r', 0.4)
+        t.send(RIGHT, 0.3)
+        t.send('\r', 0.5)
+        t.send('v', 0.6)
+        row = t.find('CompRelease')
+        check('the table marks the moved row with a u',
+              row is not None and ('%7s%s' % (str(int(opened) + 1), 'u')) in row,
+              row or '(no row)')
+    finally:
+        t.close()
+
+
+def test_a_row_that_is_not_a_control_is_not_picked_up():
+    """Refused before the grab, not after it.
+
+    Picking up a knob and only then being told the write will be refused is a
+    worse way to find out than not being able to pick it up.
+    """
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        t.table()
+        t.goto_unit('mixer')
+        t.send('/MonitorDAWVolume\n', 0.8)
+        check('found the drawn fader', name_at(t) == 'MonitorDAWVolume',
+              foot(t))
+        t.send('\r', 0.5)
+        check('enter refuses to pick up a drawn row',
+              not foot(t).startswith('HELD'), foot(t))
+        check('and names the control that does move it',
+              'not a control' in status(t), status(t))
+    finally:
+        t.close()
+
+
+def test_phantom_is_still_a_switch():
+    """The refusals urengine holds are not re-learned here, they are shared."""
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        t.table()
+        t.goto_unit('mixer')
+        t.send('/PhantomPower\n', 0.8)
+        check('found +48V', name_at(t) == 'PhantomPower', foot(t))
+        t.send('\r', 0.5)
+        check('+48V cannot be picked up either',
+              not foot(t).startswith('HELD'), foot(t))
+        check('and it says to flip the switch',
+              'flip the switch' in status(t), status(t))
+    finally:
+        t.close()
+
+
+def test_help_describes_the_grab():
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        t.send('?', 0.8)
+        body = '\n'.join(t.lines())
+        check('the help explains picking a cell up',
+              'pick up the cell under the cursor' in body,
+              [l for l in t.lines() if 'pick up' in l][:1])
+        check('and says each step is written',
+              'each step is written' in body,
+              [l for l in t.lines() if 'written' in l][:1])
+        t.send(' ', 0.4)
+    finally:
+        t.close()
+
+
+def test_the_preset_cell_is_on_the_panel():
+    """The Sweet Spot Data preset, which is not a parameter and has no id."""
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        check('the channel strip panel draws the cell',
+              t.find('SWEET SPOT DATA') is not None,
+              t.lines()[3] if len(t.lines()) > 3 else '(no panel)')
+        check('the cursor starts on it', name_at(t) == 'SweetSpot', foot(t))
+        check('and the footer says where the list lives',
+              'captured preset banks' in foot(t), foot(t))
+        t.send('\r', 0.6)
+        check('offline still opens the captured bank list',
+              t.find('Generic') is not None and t.find('ZK') is not None,
+              t.find('Generic') or '(no banks)')
+        t.send('q', 0.5)
+        check('and cancelling restores the panel',
+              t.find('COMPRESSOR') is not None, t.lines()[8:9])
+    finally:
+        t.close()
+
+
+def test_the_preset_is_not_moved_by_the_parameter_keys():
+    """A preset is a table on another channel, not a number to step.
+
+    d/n/x and `=` all reach App.write(), which is where the refusal lives -
+    so the check is that none of them turns into a bulk write, and that each
+    one says what to press instead.
+    """
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        check('the cursor is on the preset cell',
+              name_at(t) == 'SweetSpot', foot(t))
+        t.send('d', 0.5)
+        check('the default key does not load a preset',
+              'press enter on SWEET SPOT DATA' in status(t), status(t))
+        t.send('u', 0.5)
+        check('and u has nothing to put back yet',
+              'no preset change to put back' in status(t), status(t))
+
+        t.table()
+        row = t.find('SweetSpot')
+        check('the table carries the row too, unread',
+              row is not None and '?' in row and '0..33' in row,
+              row or '(no row)')
+    finally:
+        t.close()
+
+
+def head(t):
+    return t.lines()[0]
+
+
+def test_the_morphing_page_has_a_snapshot_axis():
+    """Two axes, because the block is addressed by two.
+
+    The morphing parameters are stored nine times per input - the snapshots
+    the MORPHING knob interpolates between - and the channel byte carries
+    `input * 9 + snapshot`.  the older browser had one key pair for that byte, so `]`
+    stepped it from 0 to 1, called it Input 2, and was showing Input 1's
+    snapshot 1.
+    """
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        check('tab reaches the morphing unit', t.goto_unit('morphing'),
+              head(t))
+        check('the header names the input', 'Input 1' in head(t), head(t))
+        check('and the snapshot beside it', 'Snapshot 1' in head(t),
+              head(t))
+
+        t.send('}', 0.5)
+        check('} moves to the next snapshot', 'Snapshot 2' in head(t),
+              head(t))
+        check('and stays on the same input', 'Input 1' in head(t),
+              head(t))
+
+        for _ in range(8):
+            t.send('}', 0.25)
+        check('nine of them, wrapping inside the input, not into the next',
+              'Snapshot 1' in head(t) and 'Input 1' in head(t),
+              head(t))
+
+        t.send('}', 0.4)
+        t.send(']', 0.6)
+        check('] moves the whole input', 'Input 2' in head(t), head(t))
+        check('and keeps the snapshot you were on',
+              'Snapshot 2' in head(t), head(t))
+        check('which is channel 10 on the wire, and it answers',
+              raw_at(t) != '?' and raw_at(t) != '', foot(t))
+    finally:
+        t.close()
+
+
+def test_the_snapshot_key_is_only_the_morphing_axis():
+    """Every other unit has one set of values per input, so it says so."""
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        t.goto_unit('chstrip')
+        t.send('}', 0.5)
+        check('the key explains itself where there are no snapshots',
+              'one set of values per input' in status(t), status(t))
+        check('and the header still names one axis',
+              'Snapshot' not in head(t), head(t))
+    finally:
+        t.close()
+
+
+def test_preset_builder_puts_device_state_first():
+    class State:
+        sweet_now = {0: ('0014', '08 MR Vocal')}
+
+    banks = urfx.urpanel.active_first(urfx.preset_banks(State(), 0))
+    check('the active Sweet Spot bank is first',
+          banks[0]['key'] == 'MR' and banks[0]['active'], banks[0]['label'])
+    presets = urfx.urpanel.active_first(banks[0]['child']())
+    check('the active preset is first inside its bank',
+          presets[0]['key'] == '0014' and presets[0]['active'],
+          presets[0]['label'])
+    check('the remaining bank entries retain code order',
+          [x['key'] for x in presets[1:]] == ['0015', '0016'],
+          str([x['key'] for x in presets]))
+
+    State.sweet_now = {0: ('9999', 'User Curve')}
+    unknown = urfx.urpanel.active_first(urfx.preset_banks(State(), 0))
+    check('an unknown current preset is shown first and disabled',
+          unknown[0]['key'] == 'device-current' and unknown[0]['disabled']
+          and '9999' in unknown[0]['label'], unknown[0]['label'])
+
+
+def test_hierarchy_is_active_first_and_write_free():
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        before = raw_at(t)
+        t.send('m', 0.7)
+        root = t.lines()
+        input1 = next((i for i, l in enumerate(root) if 'Input 1 >' in l), -1)
+        input2 = next((i for i, l in enumerate(root) if 'Input 2 >' in l), -1)
+        check('menu opens with the current input first',
+              0 <= input1 < input2, '%d / %d' % (input1, input2))
+        check('the active input carries the device marker',
+              any('>* Input 1' in l for l in root),
+              next((l for l in root if 'Input 1' in l), ''))
+
+        t.send('\r', 0.5)
+        check('the populated slot comes before the empty slot',
+              next(i for i,l in enumerate(t.lines()) if 'Slot 2' in l) <
+              next(i for i,l in enumerate(t.lines()) if 'Slot 1' in l),
+              ' | '.join(l.strip() for l in t.lines() if 'Slot ' in l))
+        # Descend into Ch.Strip -> Sweet Spot Data (tall 9-item menu), then
+        # back out twice to verify no ghost borders or rows remain on screen.
+        t.send('\rj\r', 0.6)
+        check('descending into Sweet Spot Data shows banks',
+              any('Generic >' in l for l in t.lines()), '')
+        t.send('\x1b\x1b', 0.5)
+        after_back = '\n'.join(t.lines())
+        check('backing out of a taller submenu leaves no ghost rows behind',
+              'Generic >' not in after_back and 'ZK >' not in after_back,
+              after_back)
+        t.send('\x1b', 0.3)
+        t.send('\x1b', 0.5)
+        check('cancelling hierarchy restores the same control value',
+              raw_at(t) == before, '%s -> %s' % (before, raw_at(t)))
+        check('and browsing made no session change',
+              'changed since opened' not in status(t), status(t))
+    finally:
+        t.close()
+
+
+def test_menu_does_not_release_a_held_control():
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        walk_to(t, 'CompRelease', DOWN)
+        before = raw_at(t)
+        t.send('\r', 0.3)
+        t.send('m', 0.4)
+        check('menu key while held leaves the control held',
+              foot(t).startswith('HELD'), foot(t))
+        check('and says how to finish the edit first',
+              'before opening the FX menu' in status(t), status(t))
+        t.send(RIGHT, 0.25)
+        t.send('\x1b', 0.5)
+        check('esc still restores the grab-time value', raw_at(t) == before,
+              '%s -> %s' % (before, raw_at(t)))
+    finally:
+        t.close()
+
+
+def test_sweet_spot_is_banked():
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        t.send('\r', 0.7)
+        body = '\n'.join(t.lines())
+        check('Sweet Spot is grouped into factory banks',
+              all((' %s >' % x) in body for x in
+                  ('Generic', 'AK', 'MZ', 'MR', 'SH', 'OK', 'IO', 'TK', 'ZK')),
+              'banks shown')
+        t.send('\r', 0.5)
+        check('the bank contains code-ordered presets',
+              t.find('0001  01 Basic') is not None and
+              t.find('0006  06 Lo Cut') is not None,
+              t.find('0001') or '(no preset)')
+        t.send('q', 0.5)
+    finally:
+        t.close()
+
+
+def test_mbcomp_panel_has_all_twenty_controls():
+    """The official-style panel must not collapse M.B.Comp to five knobs."""
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        check('M.B.Comp opens through the STREAMING MAIN route',
+              t.goto_unit('mbcomp'), head(t))
+        body = '\n'.join(t.lines())
+        for title in ('1-KNOB', 'BAND DIVISION', 'LOW BAND', 'MID BAND',
+                      'HIGH BAND'):
+            check('M.B.Comp draws ' + title, title in body, body[:400])
+        for label in ('AMOUNT', 'RELEASE', 'L-M XOVER', 'M-H XOVER'):
+            check('M.B.Comp draws ' + label, label in body, body[:800])
+        # The model-level block order is the reliable complete count even when
+        # the terminal is too short to draw every section in one column.
+        import urproto
+        import urpanel
+        import urengine
+        blocks = urpanel.build('mbcomp', urproto.UR22C_Params_MBComp,
+                               urengine.unit_params(urproto.UR22C_Params_MBComp))
+        ordered = urpanel.order(blocks)
+        check('M.B.Comp panel exposes all twenty controls',
+              len(ordered) == 20 and len(set(ordered)) == 20,
+              repr(ordered))
+        check('M.B.Comp has one shared release and one 1-knob pair',
+              ordered.count('Release') == 1 and
+              {'OneKnobEnabled', 'OneKnob'} <= set(ordered), repr(ordered))
+    finally:
+        t.close()
+
+
+def test_no_panel_draws_a_parameter_twice():
+    """One cell per parameter, on every unit that has a layout.
+
+    Fx.cell() resolves a name to the *first* cell carrying it, so a parameter
+    drawn in two sections gives the cursor two homes and one set of
+    coordinates: M.B.Comp used to put GAIN in both BAND DIVISION and its own
+    band, and stepping right off LOW RATIO moved the highlight two sections up
+    the screen because the move was computed from the other copy.  Hand-drawn
+    layouts are where this can happen, so check every one of them rather than
+    only the one that was wrong.
+    """
+    import collections
+    import urproto
+    import urpanel
+    import urengine
+    units = urproto.MODELS['ur22c']
+    for name in sorted(units):
+        unit = units[name]
+        rows = urengine.unit_params(unit)
+        blocks = urpanel.build(name, unit, rows)
+        get = lambda n: None
+        get.spec = lambda n: getattr(unit, n, None)
+        seen = [c.name for b in blocks
+                for c in urpanel.cell_positions(b, 0, 0, get)]
+        dupes = [n for n, k in collections.Counter(seen).items() if k > 1]
+        check('%s draws each parameter once' % name, not dupes,
+              '%d cells, duplicated: %r' % (len(seen), dupes))
+
+
+def test_a_bypass_section_is_not_titled_bypass():
+    """The tag carries the state; the title must not name the switch too.
+
+    'LOW BAND · BYPASS' over an ON tag reads as "bypass is on" and means the
+    opposite - the band is compressing.  Ids 331/336/341 are raw bypass bits
+    ('0:on; 1:off'), so switch_on already reports them the right way round and
+    only the wording was inverted.
+    """
+    import urpanel
+    for title, master, _ in urpanel.MBCOMP:
+        check('%r does not repeat its switch in the title' % title,
+              'BYPASS' not in title.upper(), 'master=%r' % (master,))
+
+
+def test_the_mouse_keeps_the_pickup_model():
+    '''A click moves the cursor; only a knob that has been picked up moves.
+
+    The whole point of this surface is that moving the cursor and changing a
+    value are two acts, so that a slip cannot write to the device.  A wheel
+    that turned whatever it happened to be over would hand that back, and a
+    click that grabbed on the way past would too.  So the mouse makes the
+    same split the arrows make: with nothing held the wheel walks the cursor,
+    and with something held it turns that one knob and nothing else.
+    '''
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        check('opened the channel strip', t.goto_unit('chstrip'),
+              t.lines()[0])
+        spot = t.at('ATTACK')
+        check('the panel drew an ATTACK knob', spot is not None, t.lines()[0])
+        if spot is None:
+            return
+        y, x = spot
+
+        t.click(y, x)
+        check('a click moves the cursor to that knob', 'Attack' in foot(t),
+              foot(t))
+        check('and picks nothing up', not foot(t).startswith('HELD'), foot(t))
+
+        t.click(y, x)
+        check('clicking the knob the cursor is on picks it up',
+              foot(t).startswith('HELD'), foot(t))
+
+        held = foot(t)
+        t.click(y, x, button=64)                 # wheel up
+        check('the wheel turns a held knob', foot(t) != held,
+              '%r -> %r' % (held, foot(t)))
+        check('and it is still held, so nothing has been sent',
+              foot(t).startswith('HELD'), foot(t))
+
+        t.click(y, x)
+        check('clicking again lets it go', not foot(t).startswith('HELD'),
+              foot(t))
+
+        # The table builds its hit list in a different function from the
+        # panel's, so it needs its own click.
+        check('switched to the table', t.table(), t.lines()[0])
+        row = t.at('CompRatio')
+        check('the table drew CompRatio', row is not None, '%r' % (row,))
+        if row is not None:
+            t.click(row[0], row[1] + 2)
+            check('clicking a table row moves the cursor there',
+                  'CompRatio' in foot(t), foot(t))
+            check('and picks nothing up', not foot(t).startswith('HELD'),
+                  foot(t))
+        check('back to the panel', t.panel(), t.lines()[0])
+        t.click(y, x)                            # cursor back on ATTACK
+
+        # And the other half: with nothing held the wheel is a cursor key.
+        was = foot(t)
+        t.click(y, x, button=65)                 # wheel down
+        check('with nothing held the wheel moves the cursor', foot(t) != was,
+              '%r -> %r' % (was, foot(t)))
+        check('and still holds nothing', not foot(t).startswith('HELD'),
+              foot(t))
+    finally:
+        t.send('q', 0.3)
+
+
+def test_ctrl_c_exits_cleanly():
+    '''Sending Ctrl+C (\\x03) to urfx exits cleanly without a traceback.'''
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        t.send('\x03', 0.4)
+        _, status = os.waitpid(t.pid, 0)
+        t.pid = None
+        output = '\n'.join(t.lines())
+        check('urfx Ctrl+C exits cleanly with status 0',
+              os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0,
+              'status=%r' % status)
+        check('urfx Ctrl+C produces no KeyboardInterrupt traceback',
+              'Traceback' not in output and 'KeyboardInterrupt' not in output,
+              output)
+    finally:
+        if t.pid is not None:
+            t.send('q', 0.2)
+
+
+def test_chstrip_menu_omits_morphing_snapshots():
+    """Old Morphing snapshots submenu inside Ch.Strip is removed."""
+    class MockApp:
+        model = 'ur22c'
+        inputs = ('Input 1', 'Input 2')
+        unit_name = 'chstrip'
+        input_idx = 0
+        sweet_now = {0: ('0001', '01 Basic')}
+
+    labels = [x['label'] for x in urfx.chstrip_level(MockApp(), 0)]
+    check('Ch.Strip submenu has Live controls and Sweet Spot Data only',
+          len(labels) == 2 and all('Morphing snapshots' not in l for l in labels),
+          repr(labels))
+
+
+def test_preset_editor_requires_and_selects_chstrip():
+    """Preset Editor enforces Ch.Strip precondition and skips picker for 1 channel."""
+    class MockApp:
+        inputs = ('Input 1', 'Input 2')
+        input_idx = 0
+        user_presets = []
+        def __init__(self, loaded):
+            self._loaded = loaded
+        def chstrip_inputs(self):
+            return list(self._loaded)
+        def sweet_label(self, inp):
+            return ('0001', '01 Basic')
+
+    none = urfx.preset_editor_root(MockApp([]))
+    check('0 Ch.Strip channels gives unavailable warning',
+          len(none) == 1 and bool(none[0].get('unavailable_reason')),
+          repr(none))
+
+    one = urfx.preset_editor_root(MockApp([1]))
+    check('1 Ch.Strip channel skips picker directly to + New preset',
+          one[0]['key'] == 'new-preset'
+          and one[1]['payload'] == ('open-snapshot', 1, 0)
+          and 'Input 2' in one[1]['note'], repr([x['label'] for x in one]))
+
+    two = urfx.preset_editor_root(MockApp([0, 1]))
+    check('2 Ch.Strip channels prompts user to pick Input 1 or Input 2',
+          len(two) == 2 and 'Input 1' in two[0]['label']
+          and 'Input 2' in two[1]['label'], repr([x['label'] for x in two]))
+
+
+def test_preset_editor_new_preset_and_visual_curves():
+    """Create a preset under Other pages and verify visual curve + 9 red dots."""
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        # Other pages > Sweet Spot Preset Editor > Input 1 > + New preset
+        t.send('mjjjj\rj\r\r\r', 1.3)
+        sub = '\n'.join(t.lines())
+        check('+ New preset shows Copy from current, From factory, and Blank',
+              'Copy from current device' in sub
+              and 'From factory preset' in sub
+              and 'Blank (flat default)' in sub, sub)
+        # Select Blank (flat default), name it 'Warm Vox'
+        t.send('jj\r', 0.5)
+        t.send('Warm Vox\r', 0.9)
+        body = '\n'.join(t.lines())
+        check('new preset opens visual editor with 1001 Warm Vox',
+              'Preset Editor > Input 1 > 1001 Warm Vox' in head(t), head(t))
+        check('visual editor draws MORPHING 1..9, COMPRESSOR CURVE, EQ CURVE',
+              'MORPHING 1..9' in body and 'COMPRESSOR CURVE' in body
+              and 'EQ CURVE' in body, body[:800])
+        check('COMPRESSOR includes THRESH and MAKEUP without Unknown88',
+              'THRESH' in body and 'MAKEUP' in body
+              and 'Unknown88' not in body, body[:600])
+        check('MORPHING 1..9 shows 9 snapshot markers and [1]',
+              '[1]' in body and '9' in body and ('◆' in body or '●' in body),
+              body)
+
+        # Number keys jump snapshots directly and update red-dot axis
+        t.send('5', 0.5)
+        check('key 5 jumps straight to Snapshot 5',
+              'Snapshot 5' in head(t) and '[5]' in '\n'.join(t.lines()),
+              head(t))
+
+        # Click dot #2 on the MORPHING 1..9 axis row
+        axis_row = next((i for i, l in enumerate(t.lines()) if '[5]' in l), -1)
+        dot2_col = t.lines()[axis_row].find(' 2 ') + 1 if axis_row >= 0 else -1
+        if axis_row >= 0 and dot2_col >= 0:
+            t.click(axis_row, dot2_col)
+        check('clicking snapshot 2 jumps to Snapshot 2',
+              'Snapshot 2' in head(t), head(t))
+
+        # Edit EQHighGain on Snapshot 2, save with w, verify Sweet Spot Data shows User bank
+        walk_to(t, 'EQHighGain', DOWN)
+        t.send('\rL\r', 0.6)
+        t.send('w', 0.6)
+        check('w saves changes into user preset',
+              'Saved user preset 1001 Warm Vox' in status(t), status(t))
+
+        # Switch to Ch.Strip -> Sweet Spot Data (cursor starts on SweetSpot) and verify User bank appears
+        t.send('m\r\rj\r\r', 1.0)
+        check('Sweet Spot Data lists User (1) bank',
+              'User (1)' in '\n'.join(t.lines()), '\n'.join(t.lines()))
+        t.send('q', 0.4)
+    finally:
+        t.close()
+
+
+if __name__ == '__main__':
+    test_preset_builder_puts_device_state_first()
+    print()
+    test_hierarchy_is_active_first_and_write_free()
+    print()
+    test_menu_does_not_release_a_held_control()
+    print()
+    test_sweet_spot_is_banked()
+    print()
+    test_arrows_move_and_do_not_write()
+    print()
+    test_the_cursor_crosses_a_section_boundary()
+    print()
+    test_enter_picks_it_up_and_esc_puts_it_back()
+    print()
+    test_enter_again_lets_go()
+    print()
+    test_u_puts_a_cell_back()
+    print()
+    test_the_table_marks_what_has_moved()
+    print()
+    test_the_preset_cell_is_on_the_panel()
+    print()
+    test_the_preset_is_not_moved_by_the_parameter_keys()
+    print()
+    test_the_morphing_page_has_a_snapshot_axis()
+    print()
+    test_the_snapshot_key_is_only_the_morphing_axis()
+    print()
+    test_a_row_that_is_not_a_control_is_not_picked_up()
+    test_phantom_is_still_a_switch()
+    print()
+    test_help_describes_the_grab()
+    print()
+    test_mbcomp_panel_has_all_twenty_controls()
+    print()
+    test_no_panel_draws_a_parameter_twice()
+    print()
+    test_a_bypass_section_is_not_titled_bypass()
+    test_the_mouse_keeps_the_pickup_model()
+    test_ctrl_c_exits_cleanly()
+    test_chstrip_menu_omits_morphing_snapshots()
+    test_preset_editor_requires_and_selects_chstrip()
+    test_preset_editor_new_preset_and_visual_curves()
+    print()
+    if FAILURES:
+        print('%d failed: %s' % (len(FAILURES), ', '.join(FAILURES)))
+        sys.exit(1)
+    print('all passed')
