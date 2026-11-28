@@ -7,7 +7,7 @@
 #     sudo ./install.sh --remove   # Remove the udev rule
 #
 # Requires the patched snd-usb-audio kernel module (ur22c-snd-usb-audio).
-# See https://github.com/xinyuwei-david/ur22c-alsa-patches
+# See https://github.com/ray-powered/ur22c-dkms
 set -eu
 
 RULE=99-ur22c.rules
@@ -40,7 +40,7 @@ if ! dkms status -m "$DKMS_NAME" 2>/dev/null | grep -q installed; then
     echo "Warning: Patched snd-usb-audio DKMS module ($DKMS_NAME) is not detected." >&2
     echo >&2
     echo "Without the kernel patch, USB Configuration 2 vendor interfaces cannot be recognized." >&2
-    echo "Install the module from: https://github.com/xinyuwei-david/ur22c-alsa-patches" >&2
+    echo "Install the module from: https://github.com/ray-powered/ur22c-dkms" >&2
     echo "If your kernel was patched directly via custom build, pass --force to bypass this check." >&2
     [ -n "$force" ] || exit 1
     echo "Continuing anyway (--force)" >&2

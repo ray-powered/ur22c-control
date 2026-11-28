@@ -49,7 +49,7 @@ By default on Linux, the UR22C boots into USB Configuration 1 (class-compliant 2
 
 To switch to USB Configuration 2 (6 playback / 8 capture channels):
 
-1. Install the `snd-usb-audio` patch if your distribution kernel does not include the UR22C quirk yet: see [`ur22c-dkms`](https://github.com/xinyuwei-david/ur22c-dkms).
+1. Install the `snd-usb-audio` patch if your distribution kernel does not include the UR22C quirk yet: see [`ur22c-dkms`](https://github.com/ray-powered/ur22c-dkms).
 2. Enable USB Configuration 2 via udev (see [`udev/README.md`](udev/README.md)):
    ```sh
    cd udev && sudo ./install.sh --now

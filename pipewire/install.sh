@@ -9,7 +9,7 @@
 #     ./install.sh --remove          # Remove installed config files
 #
 # Prerequisites:
-#     1. Patched snd-usb-audio kernel module (see ur22c-alsa-patches)
+#     1. Patched snd-usb-audio kernel module (see ur22c-dkms)
 #     2. UR22C USB Configuration 2 enabled (see ../udev/README.md)
 #
 # Do not run as root. Configuration is per-user.
