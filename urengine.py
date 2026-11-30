@@ -648,6 +648,7 @@ class App:
         self.unit_names = sorted(units)
         self.unit_idx = 0
         self.inputs = inputs_of(model)
+        self._input = 0
         self.channel = 0
         self.cursor = None
         self.top = 0
@@ -959,9 +960,10 @@ class App:
             rule = DERIVED.get(self.model, {}).get(s[P_NUM])
             if rule and (rule[1], rule[0]) not in wants:
                 wants.append((rule[1], rule[0]))
+        slot_ch = self.input_idx
         for pid in FX_SLOTS.get(self.model, {}):
-            if (self.channel, pid) not in wants:
-                wants.append((self.channel, pid))
+            if (slot_ch, pid) not in wants:
+                wants.append((slot_ch, pid))
         if wants:
             got = self.backend.read(wants)
             self.cache.update(got)
@@ -1420,8 +1422,12 @@ class App:
 
     @property
     def input_idx(self):
-        """Which input the channel byte on screen is addressing."""
-        return self.channel // SNAPSHOTS if self.morphing() else self.channel
+        """Which input the unit on screen belongs to, independent of wire channel."""
+        if self.morphing():
+            return self.channel // SNAPSHOTS
+        if self.unit_name == 'pitchfix':
+            return self._input
+        return self.channel
 
     @property
     def snap_idx(self):
@@ -1433,8 +1439,15 @@ class App:
         inp = self.input_idx if input_idx is None else input_idx
         snap = self.snapshot if snapshot is None else snapshot
         self.unit_idx = self.unit_names.index(unit_name)
+        self._input = inp
         self.snapshot = snap
-        self.channel = inp * SNAPSHOTS + snap if self.morphing() else inp
+        if self.morphing():
+            self.channel = inp * SNAPSHOTS + snap
+        elif unit_name == 'pitchfix':
+            # Pitch Fix has a single global DSP instance (instances=1); wire channel is 0.
+            self.channel = 0
+        else:
+            self.channel = inp
         self.held = None
         self.cursor = None
         self.top = 0

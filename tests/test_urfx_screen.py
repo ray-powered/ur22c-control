@@ -36,7 +36,9 @@ sys.path.insert(0, HERE)
 
 from harness import (Tui, check, FAILURES,  # noqa: E402
                                UP, DOWN, LEFT, RIGHT)
+import urengine  # noqa: E402
 import urfx  # noqa: E402
+import urproto  # noqa: E402
 
 
 class Fx(Tui):
@@ -777,6 +779,52 @@ def test_preset_editor_new_preset_and_visual_curves():
     finally:
         t.close()
 
+def _seeded_offline(pitchfix_slot_inp=None):
+    units = urproto.MODELS['ur22c']
+    backend = urengine.OfflineBackend('ur22c')
+    defaults = {}
+    for name, unit in units.items():
+        span = urengine.CHANNELS * urengine.SNAPSHOTS if name == 'morphing' else urengine.CHANNELS
+        for _, spec in urengine.unit_params(unit):
+            if spec[urengine.P_DEF] is not None:
+                for ch in range(span):
+                    defaults[(ch, spec[urengine.P_NUM])] = spec[urengine.P_DEF]
+    backend.seed_defaults(defaults)
+    for _, sp in urengine.unit_params(units['pitchfix']):
+        backend.values[(0, sp[urengine.P_NUM])] = sp[urengine.P_DEF]
+    if pitchfix_slot_inp is not None:
+        backend.values[(pitchfix_slot_inp, 183)] = 6  # InputFX2Type = Pitch Fix
+    return backend, units
+
+
+def test_pitchfix_input2_uses_wire_channel_zero():
+    """Pitch Fix on Input 2 must address hardware wire channel 0 while tracking input 2."""
+    backend, units = _seeded_offline(pitchfix_slot_inp=1)
+    # Zero out wire channel 1 for Pitch Fix Mix (id 277, def 126) so ch=1 vs ch=0 is unambiguous
+    backend.values[(1, 277)] = 0
+    app = urengine.App(backend, 'ur22c', units)
+    app.open_context('pitchfix', 1)
+
+    check('Input 2 Pitch Fix preserves input_idx == 1',
+          app.input_idx == 1, repr(app.input_idx))
+    check('Input 2 Pitch Fix addresses wire channel 0',
+          app.channel == 0, repr(app.channel))
+    check('Input 2 Pitch Fix reads Mix default from wire channel 0',
+          app.cache.get((0, 277)) == 126, repr(app.cache.get((0, 277))))
+    check('Input 2 Pitch Fix slots() reports Input 2 slot 2 == Pitch Fix',
+          ('Input FX slot 2', 'Pitch Fix', 'pitchfix') in app.slots(),
+          repr(app.slots()))
+
+    app.write(app.spec_of('Pitch'), 240)
+    check('write to Input 2 Pitch Fix sends to wire channel 0, not channel 1',
+          backend.values[(0, 272)] == 240 and backend.values[(1, 272)] != 240,
+          'ch0=%r ch1=%r' % (backend.values[(0, 272)], backend.values[(1, 272)]))
+
+    app.open_unit(1)
+    check('stepping to next unit after Input 2 Pitch Fix stays on Input 2',
+          app.input_idx == 1, repr(app.input_idx))
+
+
 
 if __name__ == '__main__':
     test_preset_builder_puts_device_state_first()
@@ -822,6 +870,8 @@ if __name__ == '__main__':
     test_chstrip_menu_omits_morphing_snapshots()
     test_preset_editor_requires_and_selects_chstrip()
     test_preset_editor_new_preset_and_visual_curves()
+    print()
+    test_pitchfix_input2_uses_wire_channel_zero()
     print()
     if FAILURES:
         print('%d failed: %s' % (len(FAILURES), ', '.join(FAILURES)))
