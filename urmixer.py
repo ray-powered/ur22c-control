@@ -76,6 +76,8 @@ STRIP_W = 11            # columns per channel strip
 GUTTER = 9              # columns of row labels down the left
 MIX_W = 13              # cells in the MIX crossfader readout
 FADER_MIN_H = 6
+MIN_W = GUTTER + 2 * STRIP_W + 5   # 2 strips + gutter + scroll indicator (36)
+MIN_H = 16                         # 3 header + 2 names + 1 row + gap + fader(6) + 3 footer
 SETTLE = 0.45           # seconds of stillness before a write is verified
 REFRESH_EVERY = 4.0     # seconds between background parameter re-reads
 # Peak meter limits (dBFS: clipping ceiling at 0.0 dBFS, noise floor at -60.0 dBFS).
@@ -346,6 +348,7 @@ class Mixer:
         self.backend, self.model, self.unit = backend, model, mixer_unit
         self.bus = 0
         self.sel = 0
+        self.col0 = 0
         self.row = 0               # cursor down the grid; see ROWS
         self.adjust = None         # key of the row being dialled, or None
         self.hits = []             # (y0, y1, x0, x1, target) from last draw()
@@ -1142,11 +1145,55 @@ def pick_value(stdscr, mx, spec, channels, title, note=None):
         mx.put(spec, channels, got)
 
 
+def too_small(h, w):
+    """Return True when the terminal is below the minimum usable mixer size."""
+    return h < MIN_H or w < MIN_W
+
+
+def draw_too_small(stdscr, h, w):
+    """Render a terminal-too-small notice centered within the current screen."""
+    lines = [
+        'TERMINAL TOO SMALL',
+        'Current: %dx%d   Minimum: %dx%d' % (w, h, MIN_W, MIN_H),
+        'Resize terminal to continue (q to quit)',
+    ]
+    wrapped = []
+    max_w = max(8, w - 2)
+    for ln in lines:
+        wrapped.extend(textwrap.wrap(ln, max_w) or [''])
+    top = max(0, (h - len(wrapped)) // 2)
+    for idx, ln in enumerate(wrapped):
+        if top + idx >= h:
+            break
+        x = max(0, (w - len(ln)) // 2)
+        attr = (curses.color_pair(3) | curses.A_BOLD) if idx == 0 else curses.color_pair(2)
+        put(stdscr, top + idx, x, ln[:w], attr)
+
+
+def _sync_viewport(mx, w):
+    """Keep mx.sel inside the horizontal viewport and return (cap, selectable_cols)."""
+    cap = max(1, (w - GUTTER) // STRIP_W)
+    total = len(STRIPS) + (1 if BUSES[mx.bus].key == 'stream' else 0)
+    if mx.sel < mx.col0:
+        mx.col0 = mx.sel
+    elif mx.sel >= mx.col0 + cap:
+        mx.col0 = mx.sel - cap + 1
+    mx.col0 = max(0, min(mx.col0, max(0, total - cap)))
+    return cap, total
+
+
 def draw(stdscr, mx):
     stdscr.erase()
     mx.hits = []
     h, w = stdscr.getmaxyx()
+    if too_small(h, w):
+        mx.adjust = None
+        draw_too_small(stdscr, h, w)
+        stdscr.noutrefresh()
+        curses.doupdate()
+        return
     bus = BUSES[mx.bus]
+    _, total_cols = _sync_viewport(mx, w)
 
     # geometry: fader takes whatever the top rows leave
     y_status, y_ms, y_db = h - 1, h - 2, h - 3
@@ -1160,17 +1207,18 @@ def draw(stdscr, mx):
     fader_h = max(1, y_fader_bot - y_fader_top + 1)
 
     # header
+    compact = w < 78
     if mx.backend.kind == 'offline':
-        tag = ' ○ OFFLINE — nothing is sent to hardware '
+        tag = ' ○ OFFLINE ' if compact else ' ○ OFFLINE — nothing is sent to hardware '
         tag_attr = curses.color_pair(6) | curses.A_BOLD
     elif not mx.connected:
-        tag = ' ✕ DISCONNECTED — waiting for card (LOCKED) '
+        tag = ' ✕ LOCKED ' if compact else ' ✕ DISCONNECTED — waiting for card (LOCKED) '
         tag_attr = curses.color_pair(3) | curses.A_BOLD | curses.A_REVERSE
     else:
         info = getattr(mx.backend, 'card_info', None) or {}
         card_tag = (' [#%s]' % info['index']
                     if info.get('index') is not None else '')
-        tag = ' ● LIVE%s — writes go to the device ' % card_tag
+        tag = (' ● LIVE%s ' if compact else ' ● LIVE%s — writes go to the device ') % card_tag
         tag_attr = curses.color_pair(3) | curses.A_BOLD
     put(stdscr, 0, 0, ' %s MIXER ' % mx.model.upper(),
         curses.A_BOLD | curses.A_REVERSE)
@@ -1189,12 +1237,13 @@ def draw(stdscr, mx):
         x += len(mark) + 2
     put(stdscr, 1, x, '(tab)', curses.color_pair(6))
     x += 8
-    if bus.note and x < w - 4:
-        put(stdscr, 1, x, short(bus.note, w - x - 2), curses.color_pair(6))
 
     p48 = mx.phantom()
     p48_tag = ('+48V ON' if p48 else '+48V off') if p48 is not None \
         else '+48V ?'
+    note_max = w - len(p48_tag) - 4 - x
+    if bus.note and note_max >= 8:
+        put(stdscr, 1, x, short(bus.note, note_max), curses.color_pair(6))
     put(stdscr, 1, max(0, w - len(p48_tag) - 2), p48_tag,
         (curses.color_pair(3) | curses.A_BOLD | curses.A_REVERSE) if p48
         else curses.color_pair(6))
@@ -1236,8 +1285,9 @@ def draw(stdscr, mx):
             | (curses.A_REVERSE | curses.A_BOLD if row is cur_row else 0))
 
     drawn = 0
-    for i, strip in enumerate(STRIPS):
-        sx = GUTTER + i * STRIP_W
+    for i in range(mx.col0, len(STRIPS)):
+        strip = STRIPS[i]
+        sx = GUTTER + (i - mx.col0) * STRIP_W
         if sx + STRIP_W > w:
             break
         drawn += 1
@@ -1317,13 +1367,14 @@ def draw(stdscr, mx):
                                 | (curses.A_BOLD if on_ms else 0)))
             mx.hit(y_ms, y_ms, ms_x + 4, ms_x + 6, ('solo', i))
 
-    if drawn < len(STRIPS):
-        put(stdscr, y_names, w - 4, '»%d' % (len(STRIPS) - drawn),
+    if mx.col0 > 0:
+        put(stdscr, y_names, 1, '«%d' % mx.col0,
             curses.color_pair(2) | curses.A_BOLD)
 
     # master column: metering and STREAMING bus insert FX (M.B.Comp)
-    mx_x = GUTTER + len(STRIPS) * STRIP_W
-    if mx_x + STRIP_W <= w:
+    mx_x = GUTTER + (len(STRIPS) - mx.col0) * STRIP_W
+    master_drawn = mx_x >= GUTTER and mx_x + STRIP_W <= w
+    if master_drawn:
         master_sel = mx.sel == len(STRIPS)
         # MASTER meters draw on both buses, but interactive strip selection only exists on STREAMING.
         clickable = bus.key == 'stream'
@@ -1355,6 +1406,12 @@ def draw(stdscr, mx):
         put(stdscr, y_db, mx_x, 'analog'.center(STRIP_W - 1), db_attr)
         ms_attr = (curses.A_REVERSE | curses.A_BOLD) if (master_sel and cur_row.key == 'ms') else curses.color_pair(6)
         put(stdscr, y_ms, mx_x, 'knob'.center(STRIP_W - 1), ms_attr)
+
+    visible_end = len(STRIPS) + 1 if master_drawn else mx.col0 + drawn
+    hidden_right = max(0, total_cols - visible_end)
+    if hidden_right > 0:
+        put(stdscr, y_names, w - 4, '»%d' % hidden_right,
+            curses.color_pair(2) | curses.A_BOLD)
 
     if time.time() < mx.msg_until:
         put(stdscr, y_status, 1, short(mx.msg, w - 3),
@@ -1947,6 +2004,9 @@ def fader_value(spec, y, top, height):
 
 def on_mouse(stdscr, mx, y, x, state):
     """One mouse report.  Returns False to quit, like handle()."""
+    if stdscr is not None and too_small(*stdscr.getmaxyx()):
+        mx.adjust = None
+        return True
     if not mx.connected:
         mx.say('No card connected — UI locked (press q or Ctrl+C to quit)', 2.0)
         return True
@@ -2027,6 +2087,11 @@ def handle(stdscr, mx, key):
 
     if key in (3, ord('q'), ord('Q')):
         return False
+    if stdscr is not None and too_small(*stdscr.getmaxyx()):
+        if key == 27:
+            return False
+        mx.adjust = None
+        return True
     if not mx.connected:
         if key == 27:
             return False

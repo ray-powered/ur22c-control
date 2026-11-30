@@ -26,8 +26,10 @@ COLS, ROWS = 110, 32
 
 
 class Mixer:
-    def __init__(self, env=None):
-        self.screen = pyte.Screen(COLS, ROWS)
+    def __init__(self, env=None, cols=COLS, rows=ROWS):
+        import fcntl, struct, termios
+        self.cols, self.rows = cols, rows
+        self.screen = pyte.Screen(cols, rows)
         self.stream = pyte.ByteStream(self.screen)
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -35,11 +37,23 @@ class Mixer:
             for k, v in (env or {}).items():
                 os.environ[k] = v
             os.environ['TERM'] = 'xterm-256color'
-            os.environ['LINES'], os.environ['COLUMNS'] = str(ROWS), str(COLS)
+            os.environ.pop('LINES', None)
+            os.environ.pop('COLUMNS', None)
+            fcntl.ioctl(0, termios.TIOCSWINSZ,
+                        struct.pack('HHHH', rows, cols, 0, 0))
             os.chdir(ROOT)
             os.execvp(sys.executable,
                       [sys.executable, 'urmixer.py', '--offline', '-M', 'ur22c'])
         self.pump(2.0)
+
+    def resize(self, cols, rows):
+        import fcntl, signal, struct, termios
+        self.cols, self.rows = cols, rows
+        self.screen.resize(rows, cols)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ,
+                    struct.pack('HHHH', rows, cols, 0, 0))
+        os.kill(self.pid, signal.SIGWINCH)
+        self.pump(0.5)
 
     def pump(self, seconds=0.5):
         end = time.time() + seconds
@@ -1385,6 +1399,66 @@ def test_sibling_fx_slot_hides_occupied_effect():
         m.close()
 
 
+def test_narrow_terminal_scrolls_horizontally():
+    """On a narrow terminal showing 5 strips + »1, moving right scrolls REV-X and MASTER into view."""
+    m = Mixer(cols=66, rows=32)
+    try:
+        names0 = m.lines()[3]
+        check('66-col MAIN initially shows INPUT 1..VOICE and »1',
+              'INPUT 1' in names0 and 'VOICE' in names0
+              and 'REV-X' not in names0 and '»1' in names0, repr(names0))
+
+        # Move right to REV-X (col 5): viewport slides to col0=1 with «1 on left
+        m.send('l' * 5, 0.5)
+        names1 = m.lines()[3]
+        check('moving right onto REV-X scrolls REV-X into view and shows «1',
+              'REV-X' in names1 and '«1' in names1
+              and 'INPUT 1' not in names1 and '»' not in names1, repr(names1))
+        check('header names REV-X -> MAIN cleanly on 66 cols',
+              'REV-X' in m.lines()[0], repr(m.lines()[0]))
+
+        # Switch to STREAMING: MASTER sits off-screen right as »1, then moving right reaches it
+        m.send('\t', 0.5)
+        check('STREAMING at col0=1 with REV-X selected shows »1 for MASTER',
+              '»1' in m.lines()[3] and 'MASTER' not in m.lines()[3], repr(m.lines()[3]))
+        m.send('l', 0.5)
+        names2 = m.lines()[3]
+        check('moving right onto MASTER scrolls MASTER into view and shows «2',
+              'MASTER' in names2 and '«2' in names2 and '»' not in names2, repr(names2))
+
+        # Jump back to strip 1 with '1': viewport returns to col0=0
+        m.send('1', 0.4)
+        check('jumping back to strip 1 scrolls viewport back to INPUT 1',
+              'INPUT 1' in m.lines()[3] and '«' not in m.lines()[3], repr(m.lines()[3]))
+        m.send('q', 0.3)
+    finally:
+        m.close()
+
+
+def test_too_small_terminal_locks_until_resized():
+    """Below MIN_W x MIN_H, urmixer shows a resize notice and blocks edits until resized."""
+    m = Mixer(cols=32, rows=14)
+    try:
+        scr = '\n'.join(m.lines())
+        check('small 32x14 terminal displays TERMINAL TOO SMALL lock notice',
+              'TERMINAL TOO SMALL' in scr and '36x16' in scr, scr)
+
+        # Sending control keys while too small must not panic or switch pages/draw strips
+        m.send('\tmm\r', 0.5)
+        scr2 = '\n'.join(m.lines())
+        check('control keys stay locked while terminal is below minimum size',
+              'TERMINAL TOO SMALL' in scr2 and 'INPUT 1' not in scr2, scr2)
+
+        # Resizing above minimum unlocks the mixer immediately
+        m.resize(80, 24)
+        scr3 = '\n'.join(m.lines())
+        check('resizing terminal to 80x24 unlocks the mixer UI',
+              'INPUT 1' in scr3 and 'TERMINAL TOO SMALL' not in scr3, scr3)
+        m.send('q', 0.3)
+    finally:
+        m.close()
+
+
 if __name__ == '__main__':
     # What the crossfader reads at half travel, from urmixer's own measured
     # taper - the fader table is not a straight line and 64 is not -28 dB.
@@ -1425,6 +1499,8 @@ if __name__ == '__main__':
     test_ui_locks_when_disconnected_and_syncs_on_reconnect()
     test_ctrl_c_exits_cleanly()
     test_sibling_fx_slot_hides_occupied_effect()
+    test_narrow_terminal_scrolls_horizontally()
+    test_too_small_terminal_locks_until_resized()
     print()
     if FAILURES:
         print('%d failed: %s' % (len(FAILURES), ', '.join(FAILURES)))
