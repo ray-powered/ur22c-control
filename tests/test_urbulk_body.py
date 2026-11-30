@@ -9,15 +9,23 @@ run.  These checks are the codec half of that: set_morphing_preset with a
 body fills exactly those windows, omitting it leaves them, a neighbouring
 channel is untouched, and a code we have not captured has no body to send.
 """
+import json
 import os
+import random
+import signal
 import struct
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..'))
+ROOT = os.path.abspath(os.path.join(HERE, '..'))
+sys.path.insert(0, ROOT)
 
 import urbulk
+import urengine
 import urproto
 
 
@@ -238,11 +246,214 @@ def main():
         failed += check('user preset store round-trips over JSON',
                         loaded == entries, repr(loaded))
 
+    failed += test_write_json_file_fsync_and_error_cleanup()
+    failed += test_write_json_file_concurrent_processes_and_readers()
+    failed += test_write_json_file_random_sigkill_preserves_valid_json()
+
     if failed:
         print('%d failed' % failed)
         return 1
     print('all passed')
     return 0
+
+
+def test_write_json_file_fsync_and_error_cleanup():
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        target = os.path.join(tmpdir, 'target.json')
+        urbulk.write_json_file(target, {'seed': 42})
+
+        events = []
+        orig_fsync = os.fsync
+        orig_replace = os.replace
+
+        def spy_fsync(fd):
+            events.append(('fsync', fd))
+            return orig_fsync(fd)
+
+        def spy_replace(src, dst):
+            events.append(('replace', os.path.dirname(dst)))
+            return orig_replace(src, dst)
+
+        os.fsync = spy_fsync
+        os.replace = spy_replace
+        try:
+            urbulk.write_json_file(target, {'seed': 99})
+        finally:
+            os.fsync = orig_fsync
+            os.replace = orig_replace
+
+        kinds = [k for k, _ in events]
+        failed += check('write_json_file calls fsync -> replace -> dir fsync',
+                        len(kinds) >= 3 and kinds[0] == 'fsync'
+                        and kinds[1] == 'replace' and kinds[2] == 'fsync',
+                        repr(events))
+
+        # Mid-write exception cleans up temp file and preserves prior file
+        orig_dump = json.dump
+
+        def crashing_dump(*a, **kw):
+            raise RuntimeError('simulated crash mid-write')
+
+        json.dump = crashing_dump
+        caught = False
+        try:
+            urbulk.write_json_file(target, {'seed': 777})
+        except RuntimeError:
+            caught = True
+        finally:
+            json.dump = orig_dump
+
+        failed += check('mid-write error propagates cleanly', caught)
+        failed += check('mid-write error leaves prior valid JSON intact',
+                        urbulk.read_json_dict(target) == {'seed': 99},
+                        repr(urbulk.read_json_dict(target)))
+        failed += check('mid-write error leaves zero temp files behind',
+                        os.listdir(tmpdir) == ['target.json'],
+                        repr(os.listdir(tmpdir)))
+    return failed
+
+
+def test_write_json_file_concurrent_processes_and_readers():
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        target = os.path.join(tmpdir, 'shared.json')
+        pad = 'x' * 512
+        urbulk.write_json_file(target, {'writer': -1, 'seq': 0, 'check': -100000, 'pad': pad})
+
+        worker_code = """
+import sys
+sys.path.insert(0, %r)
+import urbulk
+wid = int(sys.argv[1])
+target = sys.argv[2]
+iters = int(sys.argv[3])
+pad = 'x' * 512
+for seq in range(1, iters + 1):
+    urbulk.write_json_file(target, {
+        'writer': wid,
+        'seq': seq,
+        'check': wid * 100000 + seq,
+        'pad': pad,
+    })
+""" % ROOT
+
+        stop = threading.Event()
+        read_errors = []
+        read_count = [0]
+
+        def reader():
+            while not stop.is_set():
+                try:
+                    with open(target, 'r', encoding='utf-8') as fh:
+                        raw = fh.read()
+                    data = json.loads(raw)
+                    if data['check'] != data['writer'] * 100000 + data['seq']:
+                        read_errors.append(('mismatch', data))
+                    elif len(data.get('pad', '')) != 512:
+                        read_errors.append(('bad-pad', len(data.get('pad', ''))))
+                    else:
+                        read_count[0] += 1
+                except Exception as exc:
+                    read_errors.append(('exc', repr(exc)))
+
+        threads = [threading.Thread(target=reader) for _ in range(2)]
+        for th in threads:
+            th.start()
+
+        procs = [
+            subprocess.Popen([sys.executable, '-c', worker_code, str(wid), target, '80'])
+            for wid in range(4)
+        ]
+        rcs = [p.wait(timeout=20) for p in procs]
+        stop.set()
+        for th in threads:
+            th.join(timeout=5)
+
+        failed += check('4 concurrent writer processes all exited 0',
+                        rcs == [0, 0, 0, 0], repr(rcs))
+        failed += check('concurrent readers observed zero torn/invalid JSON reads',
+                        not read_errors and read_count[0] > 0,
+                        'reads=%d errors=%r' % (read_count[0], read_errors[:5]))
+        failed += check('concurrent writers leave zero leftover temp files',
+                        sorted(os.listdir(tmpdir)) == ['shared.json'],
+                        repr(os.listdir(tmpdir)))
+    return failed
+
+
+def test_write_json_file_random_sigkill_preserves_valid_json():
+    failed = 0
+    rng = random.Random(20261130)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        target = os.path.join(tmpdir, 'killtest.json')
+        settings_path = os.path.join(tmpdir, 'settings.json')
+        urbulk.write_json_file(target, {'seq': 0, 'dup': 0, 'blob': '0' * 4096})
+        urengine.save_settings({'pitchfix_cache': True, 'pitchfix_prompt': 'ask'}, settings_path)
+
+        killer_code = """
+import sys
+sys.path.insert(0, %r)
+import urbulk, urengine
+target = sys.argv[1]
+settings_path = sys.argv[2]
+seq = int(sys.argv[3])
+print('GO', flush=True)
+while True:
+    seq += 1
+    urbulk.write_json_file(target, {
+        'seq': seq,
+        'dup': seq,
+        'blob': str(seq %% 10) * 4096,
+    })
+    urengine.save_settings({
+        'pitchfix_cache': bool(seq %% 2),
+        'pitchfix_prompt': 'auto' if (seq %% 2) else 'ask',
+    }, settings_path)
+""" % ROOT
+
+        last_seq = 0
+        corrupt = []
+        for _ in range(20):
+            proc = subprocess.Popen(
+                [sys.executable, '-c', killer_code, target, settings_path, str(last_seq)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            ready = proc.stdout.readline().strip()
+            if ready != 'GO':
+                corrupt.append(('no-ready', ready, proc.stderr.read()))
+                proc.kill()
+                proc.wait()
+                break
+            time.sleep(rng.uniform(0.001, 0.025))
+            proc.send_signal(signal.SIGKILL)
+            proc.wait()
+            proc.stdout.close()
+            proc.stderr.close()
+
+            try:
+                with open(target, 'r', encoding='utf-8') as fh:
+                    data = json.load(fh)
+                seq = data['seq']
+                if (data.get('dup') != seq
+                        or len(data.get('blob', '')) != 4096
+                        or set(data['blob']) != {str(seq % 10)}
+                        or seq < last_seq):
+                    corrupt.append(('bad-target', data.get('seq'), data.get('dup')))
+                else:
+                    last_seq = seq
+                with open(settings_path, 'r', encoding='utf-8') as fh:
+                    sdata = json.load(fh)
+                if not isinstance(sdata.get('pitchfix_cache'), bool) or sdata.get('pitchfix_prompt') not in ('ask', 'auto'):
+                    corrupt.append(('bad-settings', sdata))
+            except Exception as exc:
+                corrupt.append(('parse-err', repr(exc)))
+
+        failed += check('20 random SIGKILLs preserved valid JSON across every kill',
+                        not corrupt and last_seq > 10,
+                        'last_seq=%d corrupt=%r' % (last_seq, corrupt[:5]))
+    return failed
 
 
 if __name__ == '__main__':

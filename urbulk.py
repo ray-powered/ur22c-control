@@ -9,7 +9,7 @@ Frame structure:
     N = (cc_hi << 7) | cc_lo, counted from index 7; total length N + 9
     checksum: (sum(frame[7:7+N]) + ck) % 128 == 0
 """
-import json, os, struct, time
+import json, os, struct, tempfile, time
 
 REQUEST = [0xF0, 0x43, 0x20, 0x3E, 0x14, 0x01, 0x02, 0x02,
            0x00, 0x00, 0x00, 0x00, 0x02, 0xF7]
@@ -654,11 +654,65 @@ USER_CODE_START = 1001
 USER_NAME_MAX = 64
 
 
-def user_presets_path():
-    """Default XDG path for saved user Sweet Spot presets."""
+def config_path(filename):
+    """Return local XDG config file path under ~/.config/ur22c-control/."""
     xdg = os.environ.get('XDG_CONFIG_HOME')
     base = xdg if xdg else os.path.expanduser('~/.config')
-    return os.path.join(base, 'ur22c-control', 'sweetspot_presets.json')
+    return os.path.join(base, 'ur22c-control', filename)
+
+
+def read_json_dict(path):
+    """Read a JSON object from path; return {} if absent or unreadable."""
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        with open(path, 'r', encoding='utf-8') as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json_file(path, payload):
+    """Persist JSON via unique temp file, flush/fsync, and os.replace."""
+    if not path:
+        return
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix='.tmp-', suffix='.json')
+    try:
+        try:
+            fh = os.fdopen(fd, 'w', encoding='utf-8')
+        except BaseException:
+            os.close(fd)
+            raise
+        with fh:
+            json.dump(payload, fh, indent=2)
+            fh.write('\n')
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        dir_fd = os.open(parent, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
+def user_presets_path():
+    """Default XDG path for saved user Sweet Spot presets."""
+    return config_path('sweetspot_presets.json')
 
 
 def validate_preset_name(name):
@@ -721,11 +775,10 @@ def load_user_presets(path=None):
 
 
 def save_user_presets(entries, path=None):
-    """Atomically persist user presets to JSON."""
+    """Persist user presets to JSON via temp file, fsync, and replace."""
     target = user_presets_path() if path is None else path
     if not target:
         return
-    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
     payload = {
         'version': 1,
         'presets': [
@@ -733,8 +786,4 @@ def save_user_presets(entries, path=None):
             for e in sorted(entries, key=lambda x: x['code'])
         ],
     }
-    tmp = target + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as fh:
-        json.dump(payload, fh, indent=2)
-        fh.write('\n')
-    os.replace(tmp, target)
+    write_json_file(target, payload)
