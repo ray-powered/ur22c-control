@@ -61,10 +61,14 @@ class Fx(Tui):
         elif name == 'mbcomp':
             # STREAMING > MAIN > selected M.B.Comp settings.
             self.send('mjjj\rjj\r\r', 1.3)
+        elif name == 'pitchfix':
+            # Input 1 > All input FX settings > Pitch Fix
+            self.send('m\rjj\rjjjjj\r', 1.4)
         else:
             return False
         labels = {'morphing': 'Snapshot ', 'mixer': 'Other pages > Mixer',
-                  'chstrip': '> Ch.Strip', 'mbcomp': 'MAIN > M.B.Comp'}
+                  'chstrip': '> Ch.Strip', 'mbcomp': 'MAIN > M.B.Comp',
+                  'pitchfix': '> Pitch Fix'}
         return labels[name] in self.lines()[0]
 
 
@@ -960,6 +964,74 @@ def test_pitchfix_cache_save_restore_and_decline():
         shutil.rmtree(cfg_dir, ignore_errors=True)
 
 
+def test_pitchfix_key_labels_and_scale_note_sync():
+    """Pitch Fix Key renders note names, Key refreshes notes unless Custom, and note edits switch Scale to Custom."""
+    backend, units = _seeded_offline(pitchfix_slot_inp=0)
+    app = urengine.App(backend, 'ur22c', units)
+    app.open_context('pitchfix', 0)
+
+    key_spec = app.spec_of('Key')
+    sc = urengine.urpanel.scale(key_spec)
+    labels = [sc.text(i) for i in range(12)]
+    check('Key scale maps 0..11 to C..B note names instead of numbers',
+          labels == ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'],
+          repr(labels))
+
+    # Non-Custom (Scale=2 Major): changing Key triggers re-read of NoteC..NoteB
+    reads = []
+    orig_read = backend.read
+    def tracked_read(wants):
+        reads.append(list(wants))
+        return orig_read(wants)
+    backend.read = tracked_read
+    try:
+        app.write(app.spec_of('Scale'), 2)
+        reads.clear()
+        app.write(key_spec, 2)  # D
+        reread_pids = {pid for batch in reads for _, pid in batch}
+        check('changing Key under non-Custom Scale refreshes NoteC..NoteB from backend',
+              set(range(285, 297)) <= reread_pids, repr(reread_pids))
+
+        # Editing NoteC while Scale=2 switches Scale to Custom (0) instead of refusing
+        check('NoteC is not refused under Major scale',
+              app.refuses(app.spec_of('NoteC')) is None,
+              repr(app.refuses(app.spec_of('NoteC'))))
+        app.write(app.spec_of('NoteC'), 0)
+        check('editing NoteC under Major scale switches Scale to 0 (Custom)',
+              app.cache.get((0, 283)) == 0 and backend.values[(0, 283)] == 0,
+              'cache=%r hw=%r' % (app.cache.get((0, 283)), backend.values[(0, 283)]))
+
+        # Under Custom (Scale=0), changing Key does not overwrite/re-read NoteC..NoteB
+        reads.clear()
+        app.write(key_spec, 5)
+        reread_after_custom = {pid for batch in reads for _, pid in batch}
+        check('changing Key under Custom Scale does not re-read NoteC..NoteB',
+              not (set(range(285, 297)) & reread_after_custom),
+              repr(reread_after_custom))
+    finally:
+        backend.read = orig_read
+
+    # Verify PTY UI renders Key note name (D# / D) inside knob, table, and footer
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        t.goto_unit('pitchfix')
+        t.send('/Key\n', 0.6)
+        t.send('\r' + RIGHT + RIGHT, 0.5)
+        check('Pitch Fix Key footer shows note name = D while held',
+              '= D' in foot(t), foot(t))
+        t.send('\r', 0.4)
+        body = '\n'.join(t.lines())
+        check('Pitch Fix Key knob displays note name D instead of numeric 2',
+              '   D   ' in body, body)
+        t.send('v', 0.5)
+        row = t.find('Key')
+        check('Pitch Fix Key table row displays note meaning D',
+              row is not None and row.rstrip().endswith('D'), repr(row))
+        t.send('q', 0.4)
+    finally:
+        t.close()
+
+
 if __name__ == '__main__':
     test_preset_builder_puts_device_state_first()
     print()
@@ -1008,6 +1080,7 @@ if __name__ == '__main__':
     test_pitchfix_input2_uses_wire_channel_zero()
     test_pitchfix_settings_menu_in_urfx()
     test_pitchfix_cache_save_restore_and_decline()
+    test_pitchfix_key_labels_and_scale_note_sync()
     print()
     if FAILURES:
         print('%d failed: %s' % (len(FAILURES), ', '.join(FAILURES)))

@@ -543,9 +543,10 @@ def test_one_knob_marks_but_does_not_refuse():
           rule['gate'] == 325 and rule['live'] == (0,))
     check('and it marks rather than refuses',
           rule.get('refuse', True) is False)
-    check('while the two measured refusals still refuse',
-          urfx.GATES['comp'].get('refuse', True) is True and
-          urfx.GATES['pitchfix'].get('refuse', True) is True)
+    check('comp still refuses writes while auto-makeup is on',
+          urfx.GATES['comp'].get('refuse', True) is True)
+    check('pitchfix marks derived notes without refusing edits (edits flip Scale to Custom)',
+          urfx.GATES['pitchfix'].get('refuse', True) is False)
     # Attack and Release are not driven by 1-Knob and must not be dimmed
     for name in ('LowAttack', 'MidAttack', 'HighAttack', 'Release'):
         pid = getattr(urproto.UR22C_Params_MBComp, name)[urengine.P_NUM]

@@ -444,7 +444,7 @@ class UR22C_Params_PitchFix:
     Speed               = (357,    0,   100,   100,    "0:slowest; 100:fastest (GUI 'Speed')", "Pitch correction speed.")
     Tolerance           = (358,    0,   100,    50,    "0:narrowest; 100:widest (GUI 'Tolerance')", "Pitch detection tolerance window.")
     Correction          = (359,    0,     1,     1,    "GUI 'Correction' switch", "Enable or bypass pitch correction.")
-    Key                 = (282,    0,    11,     0,    "0:C; 11:B", "Root key for scale correction.")
+    Key                 = (282,    0,    11,     0,    "0:C; 1:C#; 2:D; 3:D#; 4:E; 5:F; 6:F#; 7:G; 8:G#; 9:A; 10:A#; 11:B", "Root key for scale correction.")
     Scale               = (283,    0,     7,     7,    "0:Custom; 1:Single; 2:Major; 3:Natural Minor; 4:Harmonic Minor; 5: Melodic Minor; 6:Pentatonic; 7:Chromatic", "Target scale (individual note switches apply only when Scale is Custom).")
     NoteC               = (285,    0,     1,     1,    "", None)
     NoteCsharp          = (286,    0,     1,     1,    "", None)

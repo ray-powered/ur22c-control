@@ -201,7 +201,7 @@ def footer(app):
         return head, 'notes: %s' % spec[P_NOTES]
     sc = urpanel.scale(spec)
     shown = app.cache.get((app.channel, spec[P_NUM]))
-    unit = sc.text(shown) if sc.calibrated else ''
+    unit = sc.text(shown) if (sc.calibrated or shown in sc.words) else ''
     head = ('%s  id %d  raw %s%s   %s'
             % (name, spec[P_NUM], '?' if shown is None else shown,
                '  = ' + unit if unit else '', spec[P_EXPLAIN] or ''))
@@ -210,9 +210,9 @@ def footer(app):
         head = '%s  id %d   %s' % (name, spec[P_NUM], why)
     elif app.held is not None and app.held['name'] == name:
         pend = app.held['value']
+        punit = '  = ' + sc.text(pend) if (sc.calibrated or pend in sc.words) else ''
         head = ('HELD  %s  %s -> %d%s   arrows write, esc puts it back'
-                % (name, '?' if shown is None else str(shown), pend,
-                   '  = ' + sc.text(pend) if sc.calibrated else ''))
+                % (name, '?' if shown is None else str(shown), pend, punit))
     else:
         guard = app.slot_guard(spec) or app.oneknob_guard(spec, 1)
         if guard is not None:

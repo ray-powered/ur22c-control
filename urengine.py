@@ -93,9 +93,12 @@ GATED = {
     'pitchfix': {
         'ids': frozenset(range(285, 297)),   # NoteC .. NoteB
         'gate': 283,                         # Scale
+        'gates': (282, 283),                 # Key or Scale
         'live': (0,),                        # 0:Custom
         'says': 'Scale = Custom',
-        'why': 'only used when Scale is set to Custom',
+        'why': 'derived from Key/Scale; editing a note switches Scale to Custom',
+        'refuse': False,
+        'regate': 'scale/key changed - the note set was re-read from the device',
     },
     'comp': {
         'ids': frozenset((313,)),            # Gain
@@ -851,12 +854,31 @@ class App:
         return got is not None and got[1] is False
 
     def regate(self, spec):
-        """Re-read gated parameters when their controlling gate changes."""
+        """Re-read dependent parameters when a gate/driver control or note changes."""
         rule = GATED.get(self.unit_name)
-        if rule is None or spec[P_NUM] != rule['gate']:
+        if rule is None:
             return
-        for pid in rule['ids']:
-            self.cache.pop((self.channel, pid), None)
+        pid = spec[P_NUM]
+        if (self.unit_name == 'pitchfix' and pid in rule['ids']
+                and self.cache.get((self.channel, rule['gate'])) not in rule['live']):
+            gate_pid = rule['gate']
+            if self.backend.kind == 'device':
+                self.cache.pop((self.channel, gate_pid), None)
+                rows = [(n, sp) for n, sp in self.rows if sp[P_NUM] == gate_pid]
+                self.refresh(rows=rows, note=False)
+            else:
+                self.backend.write(gate_pid, self.channel, 0)
+                self.cache[(self.channel, gate_pid)] = 0
+            self.say('note edited - Scale switched to Custom')
+            return
+        triggers = rule.get('gates', (rule['gate'],))
+        if pid not in triggers:
+            return
+        if (self.unit_name == 'pitchfix' and pid != rule['gate']
+                and self.cache.get((self.channel, rule['gate'])) in rule['live']):
+            return
+        for gated_pid in rule['ids']:
+            self.cache.pop((self.channel, gated_pid), None)
         rows = [(n, sp) for n, sp in self.rows if sp[P_NUM] in rule['ids']]
         self.refresh(rows=rows, note=False)
         self.say(rule.get(
