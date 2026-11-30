@@ -616,6 +616,9 @@ def navigation_level(app):
     rows.append(urpanel.menu_item(
         'other', 'Other pages', child=lambda: other_level(app),
         current=not inp_branch and not rev_current and not streaming_current))
+    rows.append(urpanel.menu_item(
+        'settings', 'Settings', payload=('open-settings',),
+        note='Configure local urfx preferences (Pitch Fix cache and restore prompt).'))
     return rows
 
 
@@ -645,12 +648,16 @@ def dispatch_menu(stdscr, app, action):
     if kind == 'open-unit':
         _, inp, unit = action
         app.open_context(unit, inp)
+        if unit == 'pitchfix':
+            app.pitchfix_check_pending = True
     elif kind == 'open-streaming-unit':
         _, unit, channel = action
         app.open_context(unit, channel)
     elif kind == 'open-snapshot':
         _, inp, snap = action
         app.open_context('morphing', inp, snap)
+    elif kind == 'open-settings':
+        open_settings(stdscr, app)
     elif kind == 'load-preset':
         _, inp, index = action
         app.open_context('chstrip', inp)
@@ -707,6 +714,172 @@ def dispatch_menu(stdscr, app, action):
                     app.say('deleted preset %s %s' % (c, n))))
 
 
+def settings_rows(app):
+    """Build local urfx settings rows."""
+    enabled = bool(app.settings.get('pitchfix_cache'))
+    prompt_mode = app.settings.get('pitchfix_prompt', 'ask')
+    summary = (app.pitchfix_cache_summary(limit=3)
+               if app.pitchfix_cache else 'nothing cached yet')
+    cache_note = ('Cache edited Pitch Fix parameters locally and restore them '
+                  'after effect switches or USB replug (%s).' % summary)
+    rows = [
+        {
+            'key': 'pitchfix_cache',
+            'label': 'Pitch Fix cache',
+            'value': 'on' if enabled else 'off',
+            'host': True,
+            'note': cache_note,
+        },
+    ]
+    if enabled:
+        rows.append({
+            'key': 'pitchfix_prompt',
+            'label': 'Restore prompt',
+            'value': ('ask before restoring'
+                      if prompt_mode == 'ask' else 'always restore'),
+            'host': True,
+            'note': ('When cached values exist and the device is at firmware '
+                     'defaults, ask y/n or restore silently.'),
+        })
+    return rows
+
+
+def settings_act(app, item):
+    key = item['key']
+    if key == 'pitchfix_cache':
+        new_val = not bool(app.settings.get('pitchfix_cache'))
+        outcome = app.set_pitchfix_cache_enabled(new_val)
+        if not new_val:
+            app.say('Pitch Fix cache disabled')
+        elif outcome == 'captured':
+            app.say('Pitch Fix cache enabled - saved current settings (%s)'
+                    % app.pitchfix_cache_summary(limit=3))
+        else:
+            app.say('Pitch Fix cache enabled - Pitch Fix edits will be cached')
+    elif key == 'pitchfix_prompt':
+        app.toggle_pitchfix_prompt()
+        mode = app.settings.get('pitchfix_prompt', 'ask')
+        app.say('Restore prompt: %s'
+                % ('ask before restoring' if mode == 'ask' else 'always restore'))
+
+
+def open_settings(stdscr, app, row=0):
+    """Render and handle the urfx Settings screen."""
+    while True:
+        rows = settings_rows(app)
+        row = max(0, min(len(rows) - 1, row))
+        stdscr.erase()
+        h, w = stdscr.getmaxyx()
+        put(stdscr, 0, 2, ' SETTINGS ', curses.A_REVERSE | curses.A_BOLD)
+        put(stdscr, 0, 15, '%s   %s' % (app.model.upper(), app.backend.kind),
+            curses.color_pair(2))
+        put(stdscr, 0, 40, ('a * marks a row stored on this machine, not '
+                            'the device')[:max(0, w - 42)], curses.A_DIM)
+        for i, r in enumerate(rows):
+            y = 2 + i * 3
+            sel = i == row
+            put(stdscr, y, 4, r['label'].ljust(16),
+                curses.A_BOLD | (curses.A_REVERSE if sel else 0))
+            if r.get('host'):
+                put(stdscr, y, 21, '*', curses.color_pair(5) | curses.A_BOLD)
+            put(stdscr, y, 22, str(r['value'])[:max(0, w - 24)],
+                curses.color_pair(4) | (curses.A_BOLD if sel else 0))
+            put(stdscr, y + 1, 22, textwrap.shorten(r['note'], max(20, w - 26)),
+                curses.A_DIM)
+        y_foot = min(h - 2, 2 + len(rows) * 3 + 1)
+        msg = app.status if time.time() < app.status_until and app.status else ''
+        if msg:
+            for i, line in enumerate(textwrap.wrap(msg, max(20, w - 8))[:2]):
+                if y_foot + i < h - 1:
+                    put(stdscr, y_foot + i, 4, line,
+                        curses.color_pair(5) | curses.A_BOLD)
+            y_foot += 2
+        foot = ('arrows move   left/right or enter changes the row   '
+                'q or esc goes back      * = this machine, not the device')
+        put(stdscr, min(h - 1, y_foot), 4, foot[:max(1, w - 5)],
+            curses.color_pair(5))
+        stdscr.refresh()
+
+        stdscr.nodelay(False)
+        ch = stdscr.getch()
+        stdscr.nodelay(True)
+        if ch == 3:
+            raise KeyboardInterrupt
+        if ch in (ord('q'), ord('Q'), ESC):
+            return
+        if ch in (curses.KEY_UP, ord('k')):
+            row = max(0, row - 1)
+        elif ch in (curses.KEY_DOWN, ord('j')):
+            row = min(len(rows) - 1, row + 1)
+        elif ch in (*ENTER, curses.KEY_LEFT, curses.KEY_RIGHT,
+                    ord('h'), ord('l'), ord(' ')):
+            settings_act(app, rows[row])
+
+
+def _prompt_pitchfix_restore(stdscr, app):
+    """Ask the user whether to restore cached Pitch Fix settings."""
+    diffs = app.pitchfix_diff()
+    summary = app.pitchfix_cache_summary(limit=5)
+    slots_txt = ', '.join(app.inputs[i] for i in app.pitchfix_inputs()) or 'Pitch Fix'
+    while True:
+        draw(stdscr, app, flush=False)
+        h, w = stdscr.getmaxyx()
+        bw = min(max(46, w - 8), 72)
+        bh = 9
+        y0 = max(1, (h - bh) // 2)
+        x0 = max(2, (w - bw) // 2)
+        for dy in range(bh):
+            if 0 < dy < bh - 1:
+                put(stdscr, y0 + dy, x0, '│' + ' ' * (bw - 2) + '│', curses.color_pair(2))
+        put(stdscr, y0, x0, '┌' + '─' * (bw - 2) + '┐', curses.color_pair(2))
+        put(stdscr, y0 + bh - 1, x0, '└' + '─' * (bw - 2) + '┘', curses.color_pair(2))
+        put(stdscr, y0 + 1, x0 + 2, 'RESTORE PITCH FIX CACHE?',
+            curses.color_pair(5) | curses.A_BOLD)
+        put(stdscr, y0 + 2, x0 + 2,
+            ('%s uses Pitch Fix, but hardware is at firmware defaults.'
+             % slots_txt)[:bw - 4], curses.A_NORMAL)
+        lines = textwrap.wrap('Saved (%d modified): %s' % (len(diffs), summary), bw - 4)
+        for i, ln in enumerate(lines[:2]):
+            put(stdscr, y0 + 4 + i, x0 + 2, ln, curses.color_pair(4))
+        put(stdscr, y0 + 7, x0 + 2,
+            '[y] Restore saved config   [n/Esc] Keep defaults'[:bw - 4],
+            curses.color_pair(5) | curses.A_BOLD)
+        stdscr.refresh()
+
+        stdscr.nodelay(False)
+        ch = stdscr.getch()
+        stdscr.nodelay(True)
+        if ch == 3:
+            raise KeyboardInterrupt
+        if ch == curses.KEY_RESIZE:
+            app.repaint = True
+            continue
+        if ch in (ord('y'), ord('Y')):
+            return True
+        if ch in (ord('n'), ord('N'), ord('q'), ord('Q'), ESC):
+            return False
+
+
+def maybe_restore_pitchfix(stdscr, app):
+    """Restore cached Pitch Fix settings (or prompt) when firmware reset occurred."""
+    if not app.pitchfix_needs_restore():
+        return
+    if app.settings.get('pitchfix_prompt', 'ask') == 'auto':
+        app.restore_pitchfix_cache()
+        app.repaint = True
+        app.say('Restored saved Pitch Fix settings (%s)'
+                % app.pitchfix_cache_summary(limit=3), 6.0)
+        return
+    if _prompt_pitchfix_restore(stdscr, app):
+        app.restore_pitchfix_cache()
+        app.say('Restored saved Pitch Fix settings (%s)'
+                % app.pitchfix_cache_summary(limit=3), 6.0)
+    else:
+        app.pitchfix_declined = True
+        app.say('Kept device Pitch Fix defaults', 5.0)
+    app.repaint = True
+
+
 def open_navigation(stdscr, app):
     app.refresh_menu_state()
     app.sweet_read()
@@ -715,6 +888,8 @@ def open_navigation(stdscr, app):
         note='Current first, then other device-active choices. Browsing never writes.',
         redraw=lambda: draw(stdscr, app, flush=False))
     dispatch_menu(stdscr, app, action)
+    if app.unit_name == 'pitchfix' or app.pitchfix_inputs():
+        app.pitchfix_check_pending = True
     app.repaint = True
 
 
@@ -822,6 +997,11 @@ def run(stdscr, app):
     last_probe = 0.0
     try:
         while True:
+            if (app.connected and app.pitchfix_check_pending
+                    and app.held is None and app.pending is None
+                    and app.confirm is None):
+                app.pitchfix_check_pending = False
+                maybe_restore_pitchfix(stdscr, app)
             draw(stdscr, app)
             stdscr.nodelay(True)
             stdscr.timeout(150)
@@ -837,6 +1017,7 @@ def run(stdscr, app):
                         app.held = None
                         app.pending = None
                         app.confirm = None
+                        app.pitchfix_declined = False
                         app.repaint = True
                         app.say('Hardware disconnected - controls locked', 4.0)
                 else:
@@ -847,6 +1028,7 @@ def run(stdscr, app):
                         app.refresh(note=False)
                         app.settle_cursor()
                         app.mark_opened()
+                        app.pitchfix_check_pending = True
                         app.repaint = True
                         app.say('Hardware connected - loaded device parameters', 4.0)
 

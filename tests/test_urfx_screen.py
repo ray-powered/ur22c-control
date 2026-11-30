@@ -27,8 +27,11 @@ its id and its raw value, so "the cursor moved" and "the value did not" are
 both readable off one line.  While a cell is held that line says HELD and
 carries `from -> to`, which is the pending value that has not gone out.
 '''
+import json
 import os
+import shutil
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
@@ -779,6 +782,7 @@ def test_preset_editor_new_preset_and_visual_curves():
     finally:
         t.close()
 
+
 def _seeded_offline(pitchfix_slot_inp=None):
     units = urproto.MODELS['ur22c']
     backend = urengine.OfflineBackend('ur22c')
@@ -824,6 +828,136 @@ def test_pitchfix_input2_uses_wire_channel_zero():
     check('stepping to next unit after Input 2 Pitch Fix stays on Input 2',
           app.input_idx == 1, repr(app.input_idx))
 
+
+def test_pitchfix_settings_menu_in_urfx():
+    """FX MENU > Settings provides 2-level Pitch Fix cache toggles and persists to JSON."""
+    cfg_dir = tempfile.mkdtemp(prefix='urfx-cfg-')
+    old_env = os.environ.get('UR22C_CONFIG_DIR')
+    os.environ['UR22C_CONFIG_DIR'] = cfg_dir
+    t = None
+    try:
+        t = Fx('--offline', '-M', 'ur22c')
+        # Root FX MENU: Input 1, Input 2, REV-X, STREAMING, Other pages, Settings (5 downs)
+        t.send('mjjjjj\r', 1.2)
+        scr = '\n'.join(t.lines())
+        check('urfx Settings screen opens from FX MENU',
+              'SETTINGS' in scr and 'Pitch Fix cache' in scr and 'off' in scr, scr)
+        check('Restore prompt child row is hidden while Pitch Fix cache is off',
+              'Restore prompt' not in scr, scr)
+
+        # Toggle Level 1 ON
+        t.send('\r', 0.5)
+        scr = '\n'.join(t.lines())
+        check('Enabling Pitch Fix cache shows Restore prompt = ask before restoring',
+              'Pitch Fix cache' in scr and 'on' in scr
+              and 'Restore prompt' in scr and 'ask before restoring' in scr, scr)
+
+        # Toggle Level 2 -> always restore
+        t.send('j\r', 0.5)
+        scr = '\n'.join(t.lines())
+        check('Restore prompt toggles to always restore',
+              'always restore' in scr, scr)
+
+        # Toggle Level 1 back OFF -> child row hides again
+        t.send('k\r', 0.5)
+        scr = '\n'.join(t.lines())
+        check('Disabling Pitch Fix cache hides Restore prompt row again',
+              'Restore prompt' not in scr, scr)
+
+        # Turn Level 1 back ON -> remembered Restore prompt is still always restore; exit & restart
+        t.send('\r', 0.5)
+        scr = '\n'.join(t.lines())
+        check('Re-enabling Pitch Fix cache preserves always restore preference',
+              'on' in scr and 'always restore' in scr, scr)
+        t.send('qq', 0.5)
+        t.close()
+        t = None
+
+        saved = json.load(open(os.path.join(cfg_dir, 'settings.json')))
+        check('settings.json persisted both toggles',
+              saved.get('pitchfix_cache') is True
+              and saved.get('pitchfix_prompt') == 'auto', repr(saved))
+
+        t = Fx('--offline', '-M', 'ur22c')
+        t.send('mjjjjj\r', 1.2)
+        scr = '\n'.join(t.lines())
+        check('Settings reload on restart with on + always restore',
+              'on' in scr and 'always restore' in scr, scr)
+        t.send('qq', 0.4)
+    finally:
+        if t is not None:
+            t.close()
+        if old_env is None:
+            os.environ.pop('UR22C_CONFIG_DIR', None)
+        else:
+            os.environ['UR22C_CONFIG_DIR'] = old_env
+        shutil.rmtree(cfg_dir, ignore_errors=True)
+
+
+def test_pitchfix_cache_save_restore_and_decline():
+    """Pitch Fix cache saves user edits, ignores firmware defaults, and restores cleanly."""
+    cfg_dir = tempfile.mkdtemp(prefix='urfx-pf-')
+    try:
+        backend, units = _seeded_offline(pitchfix_slot_inp=1)
+        app = urengine.App(backend, 'ur22c', units, config_dir=cfg_dir)
+
+        check('default settings do not trigger restore even with Pitch Fix active',
+              not app.pitchfix_needs_restore(), 'expected False when disabled')
+
+        app.set_pitchfix_cache_enabled(True)
+        app.open_context('pitchfix', 1)
+        app.write(app.spec_of('Pitch'), 200)
+        app.write(app.spec_of('Formant'), 48)
+        app.write(app.spec_of('Scale'), 0)      # Custom scale
+        app.write(app.spec_of('NoteC'), 0)
+
+        cache_file = os.path.join(cfg_dir, 'pitchfix_cache.json')
+        check('pitchfix_cache.json written after editing Pitch Fix',
+              os.path.exists(cache_file), cache_file)
+
+        # Simulate hardware/slot reset back to firmware defaults (Pitch=0, Formant=64, Scale=7, NoteC=1)
+        for name, sp in urengine.unit_params(units['pitchfix']):
+            backend.values[(0, sp[urengine.P_NUM])] = sp[urengine.P_DEF]
+
+        app2 = urengine.App(backend, 'ur22c', units, config_dir=cfg_dir)
+        check('fresh App detects firmware-default Pitch Fix + saved non-default cache',
+              app2.pitchfix_needs_restore(), 'expected needs_restore True')
+
+        # Never overwrite cache when defaults are read
+        app2.open_context('pitchfix', 1)
+        check('reading defaults does not clobber cached Pitch Fix values',
+              app2.pitchfix_cache.get('Pitch') == 200
+              and app2.pitchfix_cache.get('NoteC') == 0,
+              repr(app2.pitchfix_cache))
+
+        # Decline once -> does not nag repeatedly while Pitch Fix stays in slot
+        app2.pitchfix_declined = True
+        check('declining mutes repeated prompt in active Pitch Fix session',
+              not app2.pitchfix_needs_restore(), 'expected declined mute')
+
+        # Clearing slot resets declined flag; re-adding Pitch Fix prompts again
+        backend.values[(1, 183)] = 0
+        app2.refresh_menu_state()
+        check('unloading Pitch Fix resets declined state',
+              not app2.pitchfix_needs_restore() and not app2.pitchfix_declined,
+              repr(app2.pitchfix_declined))
+        backend.values[(1, 183)] = 6
+        app2.refresh_menu_state()
+        check('reloading Pitch Fix re-enables restore check',
+              app2.pitchfix_needs_restore(), 'expected True after slot reload')
+
+        # Restore writes Custom scale notes and edited parameters to wire channel 0
+        app2.restore_pitchfix_cache()
+        check('restore_pitchfix_cache writes Pitch, Formant, Scale, NoteC to ch 0',
+              backend.values[(0, 272)] == 200
+              and backend.values[(0, 273)] == 48
+              and backend.values[(0, 283)] == 0
+              and backend.values[(0, 285)] == 0,
+              repr({k: backend.values[(0, k)] for k in (272, 273, 283, 285)}))
+        check('after restore, hardware no longer needs restore',
+              not app2.pitchfix_needs_restore(), 'expected False post-restore')
+    finally:
+        shutil.rmtree(cfg_dir, ignore_errors=True)
 
 
 if __name__ == '__main__':
@@ -872,6 +1006,8 @@ if __name__ == '__main__':
     test_preset_editor_new_preset_and_visual_curves()
     print()
     test_pitchfix_input2_uses_wire_channel_zero()
+    test_pitchfix_settings_menu_in_urfx()
+    test_pitchfix_cache_save_restore_and_decline()
     print()
     if FAILURES:
         print('%d failed: %s' % (len(FAILURES), ', '.join(FAILURES)))

@@ -634,6 +634,64 @@ class Look:
         return self.app.cache.get((self.app.channel, spec[P_NUM]))
 
 
+def default_settings():
+    return {
+        'pitchfix_cache': False,
+        'pitchfix_prompt': 'ask',
+    }
+
+
+def load_settings(path=None):
+    """Load local urfx settings; fall back cleanly to defaults."""
+    out = default_settings()
+    target = urbulk.config_path('settings.json') if path is None else path
+    raw = urbulk.read_json_dict(target)
+    if isinstance(raw.get('pitchfix_cache'), bool):
+        out['pitchfix_cache'] = raw['pitchfix_cache']
+    if raw.get('pitchfix_prompt') in ('ask', 'auto'):
+        out['pitchfix_prompt'] = raw['pitchfix_prompt']
+    return out
+
+
+def save_settings(settings, path=None):
+    """Persist local urfx settings via temp file, fsync, and replace."""
+    target = urbulk.config_path('settings.json') if path is None else path
+    if not target:
+        return
+    clean = default_settings()
+    if isinstance(settings.get('pitchfix_cache'), bool):
+        clean['pitchfix_cache'] = settings['pitchfix_cache']
+    if settings.get('pitchfix_prompt') in ('ask', 'auto'):
+        clean['pitchfix_prompt'] = settings['pitchfix_prompt']
+    urbulk.write_json_file(target, {'version': 1, **clean})
+
+
+def load_pitchfix_cache(unit, path=None):
+    """Load cached Pitch Fix parameter dict validated against unit specs."""
+    target = urbulk.config_path('pitchfix_cache.json') if path is None else path
+    raw = urbulk.read_json_dict(target)
+    vals = raw.get('values') if isinstance(raw.get('values'), dict) else {}
+    if unit is None:
+        return {}
+    specs = dict(unit_params(unit))
+    out = {}
+    for name, val in vals.items():
+        spec = specs.get(name)
+        if spec is None or not isinstance(val, int) or isinstance(val, bool):
+            continue
+        out[name] = max(spec[P_MIN], min(spec[P_MAX], val))
+    return out
+
+
+def save_pitchfix_cache(values, path=None):
+    """Persist cached Pitch Fix parameter dict via temp file, fsync, and replace."""
+    target = urbulk.config_path('pitchfix_cache.json') if path is None else path
+    if not target:
+        return
+    clean = {str(k): int(v) for k, v in sorted(values.items())}
+    urbulk.write_json_file(target, {'version': 1, 'values': clean})
+
+
 class App:
 
     # Per-band parameters overwritten or reset when MBComp 1-Knob (id 325) is enabled.
@@ -641,7 +699,7 @@ class App:
                               332, 333, 334, 335,
                               337, 338, 339, 340, 344))
 
-    def __init__(self, backend, model, units):
+    def __init__(self, backend, model, units, config_dir=None):
         self.backend = backend
         self.model = model
         self.units = units
@@ -672,10 +730,31 @@ class App:
         self.sweet_now = {}          # channel -> (code, name) as the device has it
         self.sweet_undo = {}         # channel -> the payload from before a write
         self.snapshot = 0
-        self.user_presets_path = None if backend.kind == 'offline' \
-            else urbulk.user_presets_path()
+        cfg_dir = config_dir or os.environ.get('UR22C_CONFIG_DIR')
+        if cfg_dir:
+            self.user_presets_path = os.path.join(
+                cfg_dir, 'sweetspot_presets.json')
+            self.settings_path = os.path.join(cfg_dir, 'settings.json')
+            self.pitchfix_cache_path = os.path.join(
+                cfg_dir, 'pitchfix_cache.json')
+        elif backend.kind == 'offline':
+            self.user_presets_path = None
+            self.settings_path = None
+            self.pitchfix_cache_path = None
+        else:
+            self.user_presets_path = urbulk.user_presets_path()
+            self.settings_path = urbulk.config_path('settings.json')
+            self.pitchfix_cache_path = urbulk.config_path('pitchfix_cache.json')
         self.user_presets = urbulk.load_user_presets(self.user_presets_path) \
             if self.user_presets_path else []
+        self.settings = load_settings(self.settings_path) \
+            if self.settings_path else default_settings()
+        self.pitchfix_cache = load_pitchfix_cache(
+            units.get('pitchfix'), self.pitchfix_cache_path) \
+            if self.pitchfix_cache_path else {}
+        self.pitchfix_declined = False
+        self.pitchfix_check_pending = bool(
+            self.connected and 'pitchfix' in units)
         self.morph_preset_dirty = set()
         if backend.kind == 'offline':
             for ch in range(len(self.inputs)):
@@ -1012,6 +1091,9 @@ class App:
             self.recompute_at = time.time()
             self.recompute_why = RECOMPUTES[self.unit_name][spec[P_NUM]]
         self.regate(spec)
+        if (self.unit_name == 'pitchfix'
+                and self.settings.get('pitchfix_cache')):
+            self.snapshot_pitchfix_cache()
 
     def oneknob_guard(self, spec, value):
         """Return (short_warning, full_warning) if enabling 1-Knob discards band edits."""
@@ -1355,12 +1437,21 @@ class App:
         if not got:
             return
         news = []
+        fx_slot_ids = FX_SLOTS.get(self.model, {})
+        slot_moved = False
         for key, val in got.items():
             if key in self.dirty or val is None:
                 continue
             if self.cache.get(key) != val:
                 self.cache[key] = val
                 news.append(key)
+                if key[1] in fx_slot_ids:
+                    slot_moved = True
+        if slot_moved and 'pitchfix' in self.units:
+            if self.pitchfix_inputs():
+                self.pitchfix_check_pending = True
+            else:
+                self.pitchfix_declined = False
         if not news:
             return
         mine = [k for k in news if k[0] == self.channel]
@@ -1553,6 +1644,163 @@ class App:
         if disagreed:
             self.say(f'device disagreed on {len(disagreed)} write(s) - '
                      f'showing what it reports')
+
+    # ---- Pitch Fix cache & settings ------------------------------------
+
+    def save_settings(self):
+        if self.settings_path:
+            save_settings(self.settings, self.settings_path)
+
+    def set_pitchfix_cache_enabled(self, enabled):
+        self.settings['pitchfix_cache'] = bool(enabled)
+        self.save_settings()
+        if enabled and self.connected and 'pitchfix' in self.units:
+            if self.pitchfix_inputs(ensure=True):
+                hw = self.pitchfix_hw_values()
+                if hw is not None and not self._is_pitchfix_default(hw):
+                    self._store_pitchfix_cache(hw)
+                    return 'captured'
+        return None
+
+    def toggle_pitchfix_prompt(self):
+        cur = self.settings.get('pitchfix_prompt', 'ask')
+        self.settings['pitchfix_prompt'] = 'auto' if cur == 'ask' else 'ask'
+        self.save_settings()
+
+    def pitchfix_inputs(self, ensure=False):
+        """Return input indices currently holding Pitch Fix in an FX slot."""
+        if ensure:
+            want_slots = FX_SLOTS.get(self.model, {})
+            missing = [
+                (inp, pid)
+                for inp in range(len(self.inputs))
+                for pid in want_slots
+                if (inp, pid) not in self.cache
+            ]
+            if missing:
+                self.refresh_menu_state()
+        return [inp for inp in range(len(self.inputs))
+                if 'pitchfix' in self.loaded_units(inp)]
+
+    def pitchfix_hw_values(self):
+        """Read all Pitch Fix hardware parameters on wire channel 0."""
+        unit = self.units.get('pitchfix')
+        if unit is None or not self.connected:
+            return None
+        params = unit_params(unit)
+        wants = [(0, sp[P_NUM]) for _, sp in params]
+        got = self.backend.read(wants)
+        self.cache.update(got)
+        out = {}
+        for name, sp in params:
+            val = got.get((0, sp[P_NUM]))
+            if val is None:
+                return None
+            out[name] = val
+        return out
+
+    def _is_pitchfix_default(self, vals):
+        unit = self.units.get('pitchfix')
+        if unit is None or not vals:
+            return False
+        for name, sp in unit_params(unit):
+            if vals.get(name, sp[P_DEF]) != sp[P_DEF]:
+                return False
+        return True
+
+    def _store_pitchfix_cache(self, vals):
+        self.pitchfix_cache = dict(vals)
+        if self.pitchfix_cache_path:
+            save_pitchfix_cache(self.pitchfix_cache, self.pitchfix_cache_path)
+
+    def snapshot_pitchfix_cache(self):
+        """Record current cached/hardware Pitch Fix parameters to local cache."""
+        unit = self.units.get('pitchfix')
+        if unit is None or not self.settings.get('pitchfix_cache'):
+            return False
+        params = unit_params(unit)
+        missing = [(0, sp[P_NUM]) for _, sp in params
+                   if self.cache.get((0, sp[P_NUM])) is None]
+        if missing and self.connected:
+            self.cache.update(self.backend.read(missing))
+        out = {}
+        for name, sp in params:
+            val = self.cache.get((0, sp[P_NUM]))
+            if val is None:
+                return False
+            out[name] = val
+        self._store_pitchfix_cache(out)
+        return True
+
+    def pitchfix_diff(self, vals=None):
+        """Return cached (name, value) pairs that differ from firmware defaults."""
+        unit = self.units.get('pitchfix')
+        data = self.pitchfix_cache if vals is None else vals
+        if unit is None or not data:
+            return []
+        out = []
+        for name, sp in unit_params(unit):
+            if name in data and data[name] != sp[P_DEF]:
+                out.append((name, data[name]))
+        return out
+
+    def pitchfix_cache_summary(self, limit=4):
+        diffs = self.pitchfix_diff()
+        if not diffs:
+            return 'defaults'
+        head = ', '.join('%s=%d' % (n, v) for n, v in diffs[:limit])
+        if len(diffs) > limit:
+            head += ' (+%d)' % (len(diffs) - limit)
+        return head
+
+    def pitchfix_needs_restore(self):
+        """True if cache is enabled, active Pitch Fix lost its state, and cache has edits."""
+        if not self.settings.get('pitchfix_cache') or not self.connected:
+            return False
+        if 'pitchfix' not in self.units:
+            return False
+        if not self.pitchfix_inputs(ensure=True):
+            self.pitchfix_declined = False
+            return False
+        if self.pitchfix_declined:
+            return False
+        if not self.pitchfix_cache or self._is_pitchfix_default(self.pitchfix_cache):
+            return False
+        hw = self.pitchfix_hw_values()
+        if hw is None:
+            return False
+        return self._is_pitchfix_default(hw)
+
+    def restore_pitchfix_cache(self):
+        """Write cached Pitch Fix parameters back to hardware wire channel 0."""
+        unit = self.units.get('pitchfix')
+        if unit is None or not self.connected or not self.pitchfix_cache:
+            return 0
+        gated_ids = (GATED.get('pitchfix') or {}).get('ids', frozenset())
+        params = unit_params(unit)
+        custom_scale = self.pitchfix_cache.get('Scale') == 0
+        written = 0
+        for write_gated in (False, True):
+            if write_gated and not custom_scale:
+                continue
+            for name, sp in params:
+                is_gated = sp[P_NUM] in gated_ids
+                if is_gated != write_gated or name not in self.pitchfix_cache:
+                    continue
+                val = max(sp[P_MIN], min(sp[P_MAX], int(self.pitchfix_cache[name])))
+                self.backend.write(sp[P_NUM], 0, val)
+                self.cache[(0, sp[P_NUM])] = val
+                written += 1
+        if not custom_scale and gated_ids:
+            for pid in gated_ids:
+                self.cache.pop((0, pid), None)
+            rows = [(n, sp) for n, sp in params if sp[P_NUM] in gated_ids]
+            self.refresh(rows=rows, note=False)
+        self.pitchfix_declined = False
+        if self.unit_name == 'pitchfix':
+            self.refresh(note=False)
+            self.mark_opened()
+        return written
 
 
 def bar(value, low, high, width=BAR_W):
