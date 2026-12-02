@@ -128,6 +128,14 @@ class Mixer:
                         for i in range(len(urmixer.STRIPS))]
         return []
 
+    def pair_span(self, label):
+        """Merged 2-column stereo span for Input 1 + 2 on row `label`."""
+        import urmixer
+        for l in self.lines():
+            if l[:urmixer.GUTTER].strip() == label:
+                return l[urmixer.GUTTER:urmixer.GUTTER + 2 * urmixer.STRIP_W]
+        return ''
+
     def to_row(self, label):
         """Put the cursor on a row by its name.
 
@@ -542,17 +550,17 @@ def test_the_stereo_link_is_a_row_and_not_a_hidden_letter():
               'stereo channel' in m.footer() and 'overwrites' in m.footer(),
               m.footer())
         m.send('\r', 0.6)
-        row = m.grid_row('LINK')
-        check('enter toggles it', row[0] != before, '%r -> %r' % (before, row))
-        check('and it is one control - both cells moved',
-              row[0] == row[1], row)
+        span = m.pair_span('LINK')
+        check('enter toggles link on and merges Input 1 + 2 into one centered cell',
+              span.strip() == '1 + 2' and 'INPUT 1 + 2' in m.lines()[3],
+              'header=%r span=%r' % (m.lines()[3], span))
         check('the message warns that input 2 was overwritten',
               'input 1' in m.lines()[-1] and 'not give them back'
               in m.lines()[-1], m.lines()[-1])
 
         m.send('e', 0.6)
-        check('the old letter goes through the same door',
-              m.grid_row('LINK')[0] == before, m.grid_row('LINK'))
+        check('the old letter unlinks back to separate mono columns',
+              m.grid_row('LINK')[:2] == ['mono', 'mono'], m.grid_row('LINK'))
     finally:
         m.close()
 
@@ -586,8 +594,8 @@ def test_linking_says_which_unit_it_threw_out():
         m.to_row('LINK')
         m.send('\r', 0.8)
         said = m.lines()[-1]
-        check('the link went on', m.grid_row('LINK')[0] == '1 + 2',
-              m.grid_row('LINK'))
+        check('the link went on', m.pair_span('LINK').strip() == '1 + 2',
+              repr(m.pair_span('LINK')))
         check('and the message names the unit it cost',
               'Pitch Fix' in said and 'dropped' in said, said)
 
@@ -1459,6 +1467,106 @@ def test_too_small_terminal_locks_until_resized():
         m.close()
 
 
+def test_linked_inputs_merge_like_dspmixfx():
+    """Linked Input 1 + 2 merge coupled rows/fader/M-S into one double-width strip while keeping PAD/PHASE/PAN independent."""
+    import urmixer
+    m = Mixer()
+    try:
+        if m.pair_span('LINK').strip() != '1 + 2':
+            m.send('e', 0.6)
+
+        hdr = m.lines()[3]
+        rule = m.lines()[4]
+        span_end = urmixer.GUTTER + 2 * urmixer.STRIP_W
+        check('header renders merged INPUT 1 + 2 with continuous rule',
+              'INPUT 1 + 2' in hdr[:span_end]
+              and '─' * (2 * urmixer.STRIP_W - 1) in rule[:span_end],
+              repr((hdr[:span_end], rule[:span_end])))
+        check('M / S row merges into a single [M] [S] pair',
+              m.pair_span('M / S').count('[M]') == 1
+              and m.pair_span('M / S').count('[S]') == 1,
+              repr(m.pair_span('M / S')))
+
+        # Single fader groove + 2-column stereo meter across the merged span
+        fader_lines = [l[urmixer.GUTTER:span_end] for l in m.lines()[14:25]
+                       if '█' in l[urmixer.GUTTER:span_end] or '┃' in l[urmixer.GUTTER:span_end]]
+        check('merged fader draws one handle instead of two',
+              bool(fader_lines) and all(l.count('█') <= 3 and l.count('┃') <= 1 for l in fader_lines),
+              repr(fader_lines[:3]))
+
+        # Coupled row (LINK): moving right jumps straight to DAW, left returns to INPUT 1+2
+        m.to_row('LINK')
+        m.send('l', 0.4)
+        check('right from merged LINK jumps straight to DAW',
+              'DAW  →  MAIN' in m.lines()[0], repr(m.lines()[0]))
+        m.send('h', 0.4)
+        check('left from DAW returns to INPUT 1+2',
+              'INPUT 1+2  →  MAIN' in m.lines()[0], repr(m.lines()[0]))
+
+        # Split rows (PHASE, PAD, PAN on STREAMING): Input 1 and Input 2 move/edit independently
+        m.to_row('PHASE')
+        m.send('l', 0.4)
+        check('right on PHASE selects INPUT 2 (1+2) instead of DAW',
+              'INPUT 2 (1+2)' in m.lines()[0], repr(m.lines()[0]))
+        m.send('\r', 0.5)
+        check('toggling Input 2 PHASE leaves Input 1 normal',
+              m.grid_row('PHASE')[:2] == ['normal', 'Ø INVERT'],
+              repr(m.grid_row('PHASE')[:2]))
+
+        m.send('\t', 0.5)  # STREAMING
+        m.to_row('PAN')
+        m.send('l', 0.4)
+        check('right on STREAMING PAN selects INPUT 2 (1+2)',
+              'INPUT 2 (1+2)' in m.lines()[0], repr(m.lines()[0]))
+        m.send('\rl\r', 0.6)
+        check('editing Input 2 STREAMING PAN leaves Input 1 centered',
+              m.grid_row('PAN')[:2] == ['C', 'R1'], repr(m.grid_row('PAN')[:2]))
+
+        # Moving from split INPUT 2 up to coupled FX REC snaps back to INPUT 1+2
+        m.to_row('FX REC')
+        check('moving to coupled row snaps cursor back to INPUT 1+2',
+              'INPUT 1+2' in m.lines()[0], repr(m.lines()[0]))
+
+        # Opening FX 1 while linked hides mono-only units and (n/a) / grey legend
+        m.to_row('FX 1')
+        m.send('\r', 0.5)
+        fx1_box = '\n'.join(l for l in m.lines()
+                            if 'FX SLOT 1' in l or 'No Effect' in l
+                            or 'Clean' in l or 'Crunch' in l or 'Lead' in l
+                            or 'Drive' in l or 'Pitch Fix' in l or '(n/a)' in l
+                            or 'grey = n/a' in l)
+        check('linked FX 1 menu shows No Effect and omits Clean/Crunch/Lead/Drive/Pitch Fix and (n/a)',
+              'No Effect' in fx1_box and '(n/a)' not in fx1_box
+              and 'grey = n/a' not in fx1_box
+              and all(u not in fx1_box for u in ('Clean', 'Crunch', 'Lead', 'Drive', 'Pitch Fix')),
+              fx1_box)
+        m.send('\x1b', 0.4)
+
+        m.send('e', 0.5)  # restore unlinked
+        m.send('q', 0.3)
+    finally:
+        m.close()
+
+    # Narrow 66x32 terminal while linked: moving right to REV-X scrolls cleanly past both cols
+    m2 = Mixer(cols=66, rows=32)
+    try:
+        m2.send('e', 0.6)
+        check('66-col linked view shows INPUT 1 + 2, DAW, MUSIC, VOICE and »1',
+              'INPUT 1 + 2' in m2.lines()[3] and 'VOICE' in m2.lines()[3]
+              and '»1' in m2.lines()[3], repr(m2.lines()[3]))
+        m2.send('l' * 4, 0.5)
+        check('moving right onto REV-X scrolls past merged strip cleanly (shows «2)',
+              'REV-X' in m2.lines()[3] and '«2' in m2.lines()[3]
+              and 'INPUT' not in m2.lines()[3], repr(m2.lines()[3]))
+        m2.send('1', 0.4)
+        check('jumping back to strip 1 brings full INPUT 1 + 2 back on screen',
+              'INPUT 1 + 2' in m2.lines()[3] and '«' not in m2.lines()[3],
+              repr(m2.lines()[3]))
+        m2.send('q', 0.3)
+    finally:
+        m2.close()
+
+
 if __name__ == '__main__':
     # What the crossfader reads at half travel, from urmixer's own measured
     # taper - the fader table is not a straight line and 64 is not -28 dB.
@@ -1501,6 +1609,7 @@ if __name__ == '__main__':
     test_sibling_fx_slot_hides_occupied_effect()
     test_narrow_terminal_scrolls_horizontally()
     test_too_small_terminal_locks_until_resized()
+    test_linked_inputs_merge_like_dspmixfx()
     print()
     if FAILURES:
         print('%d failed: %s' % (len(FAILURES), ', '.join(FAILURES)))

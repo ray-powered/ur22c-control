@@ -496,6 +496,11 @@ class Mixer:
                 return bool(val)
         return None
 
+    def linked(self):
+        """True when Input 1 and Input 2 are stereo linked (InputStereo == 1)."""
+        spec = self.spec('InputStereo')
+        return bool(spec and self.get(spec, INPUT_CHANNELS[0]) == 1)
+
     def linked_mismatch(self, spec, channels):
         """True when a linked pair is not holding the same value."""
         if not spec or len(channels) < 2:
@@ -777,6 +782,8 @@ def put_field(win, w, y, x, text, attr=0, gap=3):
 FX_SHORT = {'No Effect': '—', 'Pitch Fix': 'PitchFix', 'Ch.Strip': 'Ch.Strip'}
 
 INPUT_CHANNELS = (0, 1)
+# Controls that remain independent per input channel while Input 1 + 2 are stereo linked.
+SPLIT_LINKED_ROWS = frozenset(('pad', 'phase', 'pan'))
 
 
 class Row:
@@ -944,16 +951,41 @@ def cell(mx, strip, row):
     return ('·', dim)
 
 
+def is_merged_pair(mx, row=None):
+    """True when Input 1 + 2 act as one merged stereo control on `row`."""
+    if not mx.linked():
+        return False
+    r = ROWS[mx.row] if row is None else row
+    return r.key not in SPLIT_LINKED_ROWS
+
+
+def normalize_sel(mx):
+    """Clamp mx.sel to active bus columns and snap merged stereo pair to col 0."""
+    limit = len(STRIPS) if BUSES[mx.bus].key == 'stream' else len(STRIPS) - 1
+    mx.sel = max(0, min(limit, mx.sel))
+    if is_merged_pair(mx) and mx.sel == 1:
+        mx.sel = 0
+
+
+def linked_channels(mx, strip, row_key=None):
+    """Return target channel list, syncing both inputs on coupled stereo controls."""
+    if mx.linked() and strip.is_input and row_key not in SPLIT_LINKED_ROWS:
+        if mx.backend.kind == 'offline':
+            return list(INPUT_CHANNELS)
+        return [INPUT_CHANNELS[0]]
+    return list(strip.channels)
+
+
 def dialable(mx, strip, row):
     """Return (spec, channels, step) for a continuous control row, or None."""
     if row.key == 'level':
         spec = mx.bus_spec(strip, 'Volume')
-        return (spec, list(strip.channels), 1) if spec else None
+        return (spec, linked_channels(mx, strip, row.key), 1) if spec else None
     if row.key == 'pan':
         spec, _ = pan_spec(mx, strip)
         return (spec, list(strip.channels), 1) if spec else None
     if row.key == 'rev' and strip.is_input:
-        return (mx.spec('InputReverbSend'), list(strip.channels), 2)
+        return (mx.spec('InputReverbSend'), linked_channels(mx, strip, row.key), 2)
     return None
 
 
@@ -984,6 +1016,8 @@ def link_toggle(mx):
     on = not mx.get(spec, INPUT_CHANNELS[0])
     lost = units_the_link_evicts(mx) if on else []
     mx.put(spec, [INPUT_CHANNELS[0]], 1 if on else 0)
+    if on:
+        normalize_sel(mx)
     if not on:
         mx.say("unlinked - input 2 keeps the settings it took from input 1",
                4.0)
@@ -998,8 +1032,8 @@ def link_toggle(mx):
 
 def act(stdscr, mx, strip, row, alt=False):
     """Execute primary (Enter) or secondary (Space) action on the selected cell."""
-    ch = strip.channels[0]
-    chs = row.channels(strip)
+    chs = row.channels(strip) if row.shared else linked_channels(mx, strip, row.key)
+    ch = chs[0]
 
     def toggle(name, then=None):
         spec = mx.spec(name)
@@ -1044,11 +1078,11 @@ def act(stdscr, mx, strip, row, alt=False):
             if spec is None:
                 mx.say('%s has no solo on this bus' % strip.label)
             else:
-                mx.put(spec, strip.channels, 0 if mx.get(spec, ch) else 1)
+                mx.put(spec, chs, 0 if mx.get(spec, ch) else 1)
         else:
             spec = mx.bus_spec(strip, 'Mute')
             cur = mx.get(spec, ch)
-            mx.put(spec, strip.channels, 0 if cur else 1)   # 0 mutes
+            mx.put(spec, chs, 0 if cur else 1)   # 0 mutes
         return
 
     if row.key == 'fx3':
@@ -1057,9 +1091,10 @@ def act(stdscr, mx, strip, row, alt=False):
             mx.say('%s has no STREAMING slot 3' % strip.label)
             return
         channel = route['selector_channel']
+        fx3_chs = linked_channels(mx, strip, 'fx3') if strip.is_input else [channel]
         if alt:
             spec = mx.spec(route['enable'])
-            mx.put(spec, [channel], 0 if mx.get(spec, channel) else 1)
+            mx.put(spec, fx3_chs, 0 if mx.get(spec, channel) else 1)
         else:
             type_spec = mx.spec(route['type'])
             blocked = mx.unavailable(type_spec, channel)
@@ -1067,8 +1102,10 @@ def act(stdscr, mx, strip, row, alt=False):
             if offered and offered <= set(blocked):
                 mx.say(blocked[sorted(offered)[0]], 8.0)
                 return
-            pick_value(stdscr, mx, type_spec, [channel],
-                       '%s - STREAMING FX 3' % route['label'],
+            pick_label = ('INPUT 1 + 2'
+                          if (mx.linked() and strip.is_input) else route['label'])
+            pick_value(stdscr, mx, type_spec, fx3_chs,
+                       '%s - STREAMING FX 3' % pick_label,
                        'set the effect type here; space toggles its enabled '
                        'state independently')
         return
@@ -1096,8 +1133,10 @@ def act(stdscr, mx, strip, row, alt=False):
         if alt:
             toggle('InputFX%sEnabled' % slot)
         else:
+            pick_label = ('INPUT 1 + 2'
+                          if (mx.linked() and strip.is_input) else strip.label)
             pick_value(stdscr, mx, mx.spec('InputFX%sType' % slot), chs,
-                       '%s - FX SLOT %s' % (strip.label, slot),
+                       '%s - FX SLOT %s' % (pick_label, slot),
                        'loading a slot reloads that unit from the stored '
                        'scene - set the slot first, then dial it in')
     elif row.key == 'rev':
@@ -1105,16 +1144,18 @@ def act(stdscr, mx, strip, row, alt=False):
 
 
 def _hidden_slot_options(mx, spec, channels):
-    """Values already loaded in the sibling input FX slot on this input."""
+    """Values unavailable or already loaded in the sibling slot on this input."""
     if not spec or not channels:
         return set()
     sibling_name = {182: 'InputFX2Type', 183: 'InputFX1Type'}.get(spec[P_NUM])
     if sibling_name is None:
         return set()
     sibling = mx.spec(sibling_name)
-    if not sibling:
-        return set()
-    taken = {mx.get(sibling, ch) for ch in channels}
+    taken = set()
+    if sibling:
+        taken.update(mx.get(sibling, ch) for ch in channels)
+    if mx.linked() and spec[P_NUM] in (182, 183):
+        taken.update(LINK_EVICTS)
     taken.discard(None)
     taken.discard(0)
     taken.discard(mx.get(spec, channels[0]))
@@ -1139,8 +1180,10 @@ def pick_value(stdscr, mx, spec, channels, title, note=None):
     if not options:
         return
     cur = mx.get(spec, channels[0])
-    got = choose(stdscr, title, options, cur, note,
-                 mx.unavailable(spec, channels[0] if channels else None))
+    visible = {v for v, _ in options}
+    unavail = {k: v for k, v in mx.unavailable(
+        spec, channels[0] if channels else None).items() if k in visible}
+    got = choose(stdscr, title, options, cur, note, unavail)
     if got is not None and got != cur:
         mx.put(spec, channels, got)
 
@@ -1179,7 +1222,95 @@ def _sync_viewport(mx, w):
     elif mx.sel >= mx.col0 + cap:
         mx.col0 = mx.sel - cap + 1
     mx.col0 = max(0, min(mx.col0, max(0, total - cap)))
+    if mx.linked():
+        if mx.sel in (0, 1):
+            mx.col0 = 0
+        elif mx.col0 == 1:
+            mx.col0 = 2
     return cap, total
+
+
+def _draw_linked_inputs(stdscr, mx, bus, top_rows, n_top, cur_row,
+                        y_names, y_rule, y_top0, y_fader_top, fader_h,
+                        y_db, y_ms):
+    """Render Input 1 + 2 as one dspMixFx-style double-width stereo strip."""
+    sx = GUTTER
+    pair_w = 2 * STRIP_W - 1
+    s0, s1 = STRIPS[0], STRIPS[1]
+    sel_pair = mx.sel in (0, 1)
+    silent = mx.strip_silent(s0) is not None
+
+    name_attr = curses.color_pair(6) | (curses.A_REVERSE if sel_pair else 0) \
+        if silent else (curses.A_REVERSE | curses.A_BOLD if sel_pair else curses.A_BOLD)
+    put(stdscr, y_names, sx, 'INPUT 1 + 2'.center(pair_w), name_attr)
+    mx.hit(y_names, y_names, sx, sx + pair_w - 1, ('sel', 0))
+    put(stdscr, y_rule, sx, '─' * pair_w, curses.color_pair(6))
+
+    for r in range(n_top):
+        row = top_rows[r]
+        ridx = ROWS.index(row)
+        if row.key in SPLIT_LINKED_ROWS:
+            for col_i, st in enumerate((s0, s1)):
+                cx = sx + col_i * STRIP_W
+                text, attr = cell(mx, st, row)
+                if silent:
+                    attr = curses.color_pair(6)
+                if mx.sel == col_i and row is cur_row:
+                    attr |= curses.A_REVERSE | curses.A_BOLD
+                put(stdscr, y_top0 + r, cx, text.center(STRIP_W - 1), attr)
+                mx.hit(y_top0 + r, y_top0 + r, cx, cx + STRIP_W - 2,
+                       ('cell', col_i, ridx))
+        else:
+            text, attr = cell(mx, s0, row)
+            if silent:
+                attr = curses.color_pair(6)
+            if sel_pair and row is cur_row:
+                attr |= curses.A_REVERSE | curses.A_BOLD
+            put(stdscr, y_top0 + r, sx, text.center(pair_w), attr)
+            mx.hit(y_top0 + r, y_top0 + r, sx, sx + pair_w - 1,
+                   ('cell', 0, ridx))
+
+    vol_spec = mx.bus_spec(s0, 'Volume')
+    if bus.knob_owned(s0):
+        vol = mx.knob_drawn(s0.stem, vol_spec[P_MAX] if vol_spec else 127)
+    else:
+        vol = mx.get(vol_spec, s0.channels[0]) if vol_spec else None
+    fx = sx + pair_w // 2 - 2
+    if vol_spec:
+        draw_fader(stdscr, y_fader_top, fader_h, fx, vol, vol_spec,
+                   sel_pair and not bus.knob_owned(s0), dim=silent)
+        mx.hit(y_fader_top, y_fader_top + fader_h - 1, fx, fx + 2,
+               ('fader', 0, y_fader_top, fader_h))
+    for k, slot in enumerate((0, 1)):
+        draw_meter(stdscr, y_fader_top, fader_h, fx + 4 + k, mx.meter(slot))
+
+    pend = '*' if (vol_spec and (0, vol_spec[P_NUM]) in mx.pending) else ''
+    db_attr = curses.color_pair(6) if silent \
+        else (curses.A_BOLD if sel_pair else 0)
+    if sel_pair and cur_row.key == 'level':
+        db_attr |= curses.A_REVERSE
+    put(stdscr, y_db, sx, (fmt_db(vol) + pend).center(pair_w), db_attr)
+    mx.hit(y_db, y_db, sx, sx + pair_w - 1, ('cell', 0, row_index('level')))
+
+    mute_spec = mx.bus_spec(s0, 'Mute')
+    solo_spec = mx.bus_spec(s0, 'Solo')
+    muted = mx.get(mute_spec, 0) == 0 if mute_spec else None
+    soloed = mx.get(solo_spec, 0) == 1 if solo_spec else None
+    ms_x = sx + pair_w // 2 - 3
+    on_ms = sel_pair and cur_row.key == 'ms'
+    put(stdscr, y_ms, ms_x, '[M]',
+        curses.color_pair(3) | curses.A_BOLD | curses.A_REVERSE if muted
+        else (curses.color_pair(6) | (curses.A_BOLD if on_ms else 0)))
+    mx.hit(y_ms, y_ms, sx, sx + pair_w - 1, ('cell', 0, row_index('ms')))
+    mx.hit(y_ms, y_ms, ms_x, ms_x + 2, ('mute', 0))
+    if solo_spec is None:
+        put(stdscr, y_ms, ms_x + 4, ' — ', curses.color_pair(6))
+    else:
+        put(stdscr, y_ms, ms_x + 4, '[S]',
+            curses.color_pair(2) | curses.A_BOLD | curses.A_REVERSE
+            if soloed else (curses.color_pair(6)
+                            | (curses.A_BOLD if on_ms else 0)))
+        mx.hit(y_ms, y_ms, ms_x + 4, ms_x + 6, ('solo', 0))
 
 
 def draw(stdscr, mx):
@@ -1192,7 +1323,9 @@ def draw(stdscr, mx):
         stdscr.noutrefresh()
         curses.doupdate()
         return
+    normalize_sel(mx)
     bus = BUSES[mx.bus]
+    cur_row = ROWS[mx.row]
     _, total_cols = _sync_viewport(mx, w)
 
     # geometry: fader takes whatever the top rows leave
@@ -1222,7 +1355,14 @@ def draw(stdscr, mx):
         tag_attr = curses.color_pair(3) | curses.A_BOLD
     put(stdscr, 0, 0, ' %s MIXER ' % mx.model.upper(),
         curses.A_BOLD | curses.A_REVERSE)
-    cur_strip_label = 'MASTER' if mx.sel == len(STRIPS) else STRIPS[mx.sel].label
+    if mx.sel == len(STRIPS):
+        cur_strip_label = 'MASTER'
+    elif mx.linked() and mx.sel in (0, 1):
+        cur_strip_label = ('INPUT %d (1+2)' % (mx.sel + 1)
+                           if cur_row.key in SPLIT_LINKED_ROWS
+                           else 'INPUT 1+2')
+    else:
+        cur_strip_label = STRIPS[mx.sel].label
     put(stdscr, 0, 14, short('%s  →  %s' % (cur_strip_label, bus.label),
                              max(0, w - len(tag) - 16)), curses.A_BOLD)
     put(stdscr, 0, max(0, w - len(tag) - 1), tag, tag_attr)
@@ -1273,7 +1413,6 @@ def draw(stdscr, mx):
                   % (''.join(bar), '?' if mv is None else '%+d' % mv),
                   curses.color_pair(2) | curses.A_BOLD)
 
-    cur_row = ROWS[mx.row]
     for r in range(n_top):
         row = top_rows[r]
         attr = curses.color_pair(2) if row.shared else curses.color_pair(6)
@@ -1285,7 +1424,14 @@ def draw(stdscr, mx):
             | (curses.A_REVERSE | curses.A_BOLD if row is cur_row else 0))
 
     drawn = 0
-    for i in range(mx.col0, len(STRIPS)):
+    start_i = mx.col0
+    if mx.linked() and mx.col0 == 0 and GUTTER + 2 * STRIP_W <= w:
+        _draw_linked_inputs(stdscr, mx, bus, top_rows, n_top, cur_row,
+                            y_names, y_rule, y_top0, y_fader_top, fader_h,
+                            y_db, y_ms)
+        drawn = 2
+        start_i = 2
+    for i in range(start_i, len(STRIPS)):
         strip = STRIPS[i]
         sx = GUTTER + (i - mx.col0) * STRIP_W
         if sx + STRIP_W > w:
@@ -2070,7 +2216,8 @@ def on_mouse(stdscr, mx, y, x, state):
             return True
         spec = mx.bus_spec(strip, 'Volume')
         if spec:
-            mx.put(spec, strip.channels, fader_value(spec, y, top, height))
+            mx.put(spec, linked_channels(mx, strip, 'level'),
+                   fader_value(spec, y, top, height))
         return True
     return True
 
@@ -2104,42 +2251,50 @@ def handle(stdscr, mx, key):
     elif key == ord('?'):
         show_help(stdscr)
     elif key in LEFT_KEYS:
-        mx.sel = max(0, mx.sel - 1)
+        if mx.sel == 2 and is_merged_pair(mx):
+            mx.sel = 0
+        else:
+            mx.sel = max(0, mx.sel - 1)
+        normalize_sel(mx)
     elif key in RIGHT_KEYS:
         limit = len(STRIPS) if BUSES[mx.bus].key == 'stream' else len(STRIPS) - 1
-        mx.sel = min(limit, mx.sel + 1)
+        if mx.sel in (0, 1) and is_merged_pair(mx):
+            mx.sel = 2
+        else:
+            mx.sel = min(limit, mx.sel + 1)
+        normalize_sel(mx)
     elif key in UP_KEYS:
         move_row(mx, -1)
-        limit = len(STRIPS) if BUSES[mx.bus].key == 'stream' else len(STRIPS) - 1
-        mx.sel = min(limit, mx.sel)
+        normalize_sel(mx)
     elif key in DOWN_KEYS:
         move_row(mx, 1)
-        limit = len(STRIPS) if BUSES[mx.bus].key == 'stream' else len(STRIPS) - 1
-        mx.sel = min(limit, mx.sel)
+        normalize_sel(mx)
     elif key in (10, 13, curses.KEY_ENTER, ord(' ')):
         act(stdscr, mx, strip, ROWS[mx.row], alt=key == ord(' '))
     elif ord('1') <= key <= ord('0') + len(STRIPS):
         mx.sel = key - ord('1')
+        normalize_sel(mx)
     elif key in (ord('\t'), curses.KEY_BTAB):
         mx.bus = (mx.bus + 1) % len(BUSES)
         if BUSES[mx.bus].key != 'stream':
             if mx.row == row_index('fx3'):
                 mx.row = row_index('rec')
-            mx.sel = min(mx.sel, len(STRIPS) - 1)
+        normalize_sel(mx)
         mx.say('now on %s' % BUSES[mx.bus].label, 1.5)
 
     elif key in (curses.KEY_PPAGE, curses.KEY_NPAGE, curses.KEY_HOME,
                  curses.KEY_END, ord('0')):
+        lvl_chs = linked_channels(mx, strip, 'level')
         if knob_refusal(mx, strip):
             mx.say(knob_refusal(mx, strip), 2.5)
         elif key == curses.KEY_PPAGE:
-            mx.bump(vol, chs, 8)
+            mx.bump(vol, lvl_chs, 8)
         elif key == curses.KEY_NPAGE:
-            mx.bump(vol, chs, -8)
+            mx.bump(vol, lvl_chs, -8)
         elif key in (curses.KEY_HOME, ord('0')):
-            mx.put(vol, chs, 103)
+            mx.put(vol, lvl_chs, 103)
         elif key == curses.KEY_END:
-            mx.put(vol, chs, 0)
+            mx.put(vol, lvl_chs, 0)
 
     elif key in (ord(','), ord('.'), ord('/')):
         spec = mx.spec('MixBalance')
@@ -2153,13 +2308,15 @@ def handle(stdscr, mx, key):
     elif key == ord('m'):
         spec = mx.bus_spec(strip, 'Mute')
         cur = mx.get(spec, ch)
-        mx.put(spec, chs, 0 if cur else 1)      # 0 is mute, 1 is unmute
+        mx.put(spec, linked_channels(mx, strip, 'ms'),
+               0 if cur else 1)      # 0 is mute, 1 is unmute
     elif key == ord('s'):
         spec = mx.bus_spec(strip, 'Solo')
         if spec is None:
             mx.say('%s has no solo on this bus' % strip.label)
         else:
-            mx.put(spec, chs, 0 if mx.get(spec, ch) else 1)
+            mx.put(spec, linked_channels(mx, strip, 'ms'),
+                   0 if mx.get(spec, ch) else 1)
     elif key == ord('x'):
         cleared = 0
         for other in STRIPS:
@@ -2180,12 +2337,14 @@ def handle(stdscr, mx, key):
 
     elif key in (ord('r'), ord('R')):
         if input_only(mx, strip):
-            mx.bump(mx.spec('InputReverbSend'), chs,
+            mx.bump(mx.spec('InputReverbSend'),
+                    linked_channels(mx, strip, 'rev'),
                     -2 if key == ord('r') else 2)
     elif key == ord('p'):
         if input_only(mx, strip):
             spec = mx.spec('InputHPF')
-            mx.put(spec, chs, 0 if mx.get(spec, ch) else 1)
+            mx.put(spec, linked_channels(mx, strip, 'hpf'),
+                   0 if mx.get(spec, ch) else 1)
     elif key == ord('P'):
         settings_screen(stdscr, mx, row=0)
     elif key == ord('i'):
@@ -2202,15 +2361,19 @@ def handle(stdscr, mx, key):
     elif key in (ord('f'), ord('v')):
         if input_only(mx, strip):
             slot = '1' if key == ord('f') else '2'
-            pick_value(stdscr, mx, mx.spec('InputFX%sType' % slot), chs,
-                       '%s - FX SLOT %s' % (strip.label, slot),
+            pick_label = ('INPUT 1 + 2'
+                          if (mx.linked() and strip.is_input) else strip.label)
+            pick_value(stdscr, mx, mx.spec('InputFX%sType' % slot),
+                       linked_channels(mx, strip, 'fx' + slot),
+                       '%s - FX SLOT %s' % (pick_label, slot),
                        'loading a slot reloads that unit from the stored '
                        'scene - set the slot first, then dial it in')
     elif key in (ord('F'), ord('V')):
         if input_only(mx, strip):
             slot = '1' if key == ord('F') else '2'
             spec = mx.spec('InputFX%sEnabled' % slot)
-            mx.put(spec, chs, 0 if mx.get(spec, ch) else 1)
+            mx.put(spec, linked_channels(mx, strip, 'fx' + slot),
+                   0 if mx.get(spec, ch) else 1)
 
     elif key == ord('t'):
         pick_value(stdscr, mx, mx.spec('ReverbType'), [0], 'REV-X TYPE',
