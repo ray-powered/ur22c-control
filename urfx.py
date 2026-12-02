@@ -825,6 +825,79 @@ def _prompt_pitchfix_restore(stdscr, app):
             return False
 
 
+def _prompt_confirm_write(stdscr, app):
+    """Show a centered modal confirmation popup for guarded writes (1-Knob / FX slot)."""
+    pending = app.pending
+    guard = app.pending_guard
+    app.pending = None
+    app.pending_guard = None
+    app.status = ''
+    app.status_until = 0.0
+    if pending is None:
+        return False
+    spec, value, _ = pending
+    short_msg, full_msg = guard or ('Confirm change?', '')
+    if app.unit_name == 'mbcomp' and spec[P_NUM] == 325:
+        title = 'ENABLE 1-KNOB?'
+    else:
+        title = 'CONFIRM %s?' % app.name_of(spec).upper()
+    while True:
+        draw(stdscr, app, flush=False)
+        h, w = stdscr.getmaxyx()
+        bw = min(max(48, w - 8), 72)
+        inner_w = max(20, bw - 4)
+        short_lines = textwrap.wrap(short_msg, inner_w) if short_msg else []
+        full_lines = textwrap.wrap(full_msg, inner_w) if full_msg else []
+        body_rows = len(short_lines) + (1 + len(full_lines) if full_lines else 0)
+        bh = max(7, body_rows + 6)
+        y0 = max(1, (h - bh) // 2)
+        x0 = max(2, (w - bw) // 2)
+        for dy in range(bh):
+            if 0 < dy < bh - 1:
+                put(stdscr, y0 + dy, x0, '│' + ' ' * (bw - 2) + '│', curses.color_pair(2))
+        put(stdscr, y0, x0, '┌' + '─' * (bw - 2) + '┐', curses.color_pair(2))
+        put(stdscr, y0 + bh - 1, x0, '└' + '─' * (bw - 2) + '┘', curses.color_pair(2))
+        put(stdscr, y0 + 1, x0 + 2, title[:inner_w],
+            curses.color_pair(5) | curses.A_BOLD)
+        ry = y0 + 3
+        for ln in short_lines:
+            put(stdscr, ry, x0 + 2, ln, curses.A_BOLD)
+            ry += 1
+        if full_lines:
+            ry += 1
+            for ln in full_lines:
+                put(stdscr, ry, x0 + 2, ln, curses.A_NORMAL)
+                ry += 1
+        put(stdscr, y0 + bh - 2, x0 + 2,
+            '[y] Confirm   [n/Esc] Cancel'[:inner_w],
+            curses.color_pair(5) | curses.A_BOLD)
+        stdscr.refresh()
+
+        stdscr.nodelay(False)
+        ch = stdscr.getch()
+        stdscr.nodelay(True)
+        if ch == 3:
+            raise KeyboardInterrupt
+        if ch == curses.KEY_RESIZE:
+            app.repaint = True
+            continue
+        if ch in (ord('y'), ord('Y')):
+            before = app.status
+            app.write(spec, value, confirmed=True)
+            if app.status == before:
+                app.say('sent %s -> %d' % (app.name_of(spec), value))
+            if app.held is not None and app.held['spec'] == spec:
+                app.held = None
+            app.repaint = True
+            return True
+        if ch in (ord('n'), ord('N'), ord('q'), ord('Q'), ESC):
+            if app.held is not None and app.held['spec'] == spec:
+                app.held = None
+            app.say('Cancelled')
+            app.repaint = True
+            return False
+
+
 def maybe_restore_pitchfix(stdscr, app):
     """Restore cached Pitch Fix settings (or prompt) when firmware reset occurred."""
     if not app.pitchfix_needs_restore():
@@ -947,6 +1020,7 @@ def run(stdscr, app):
         curses.init_pair(4, curses.COLOR_GREEN, -1)
         curses.init_pair(5, curses.COLOR_YELLOW, -1)
         curses.init_pair(6, curses.COLOR_RED, -1)
+        curses.init_pair(7, curses.COLOR_MAGENTA, -1)
 
     if app.connected:
         app.refresh(note=False)
@@ -963,6 +1037,9 @@ def run(stdscr, app):
                     and app.confirm is None):
                 app.pitchfix_check_pending = False
                 maybe_restore_pitchfix(stdscr, app)
+            if app.connected and app.pending is not None:
+                _prompt_confirm_write(stdscr, app)
+                continue
             draw(stdscr, app)
             stdscr.nodelay(True)
             stdscr.timeout(150)
@@ -977,6 +1054,7 @@ def run(stdscr, app):
                         app.dirty.clear()
                         app.held = None
                         app.pending = None
+                        app.pending_guard = None
                         app.confirm = None
                         app.pitchfix_declined = False
                         app.repaint = True
@@ -1019,7 +1097,7 @@ def run(stdscr, app):
                 except curses.error:
                     continue
                 if app.pending is not None or app.confirm is not None:
-                    app.pending = app.confirm = None
+                    app.pending = app.pending_guard = app.confirm = None
                     app.say('Cancelled')
                     continue
                 on_mouse(stdscr, app, cy, cx, state)

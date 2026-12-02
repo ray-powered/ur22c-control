@@ -232,6 +232,7 @@ def card_configuration(usb_port=None):
 # IDs whose write triggers internal recalculation of other parameters in the unit.
 RECOMPUTES = {
     'chstrip': {54: 'MORPHING interpolates the nine stored snapshots into the live controls'},
+    'mbcomp': {326: '1-Knob updated band values'},
 }
 
 
@@ -718,6 +719,7 @@ class App:
         self.show_notes = True
         self.last_keepalive = 0.0
         self.pending = None          # (spec, value, deadline) awaiting 'y'
+        self.pending_guard = None    # (short_warning, full_warning) for modal
         self.confirm = None          # (question, callback, deadline)
         self.fx_written = {}         # fx unit name -> writes made this session
         self.view = 'panel'
@@ -992,8 +994,11 @@ class App:
         nxt = max(spec[P_MIN], min(spec[P_MAX], self.held['value'] + delta))
         if nxt == self.held['value']:
             return
+        prev = self.held['value']
         self.held['value'] = nxt
         self.write(spec, nxt)
+        if self.pending is not None:
+            self.held['value'] = prev
 
     def turn_to(self, value):
         if self.held is None:
@@ -1002,8 +1007,11 @@ class App:
         nxt = max(spec[P_MIN], min(spec[P_MAX], value))
         if nxt == self.held['value']:
             return
+        prev = self.held['value']
         self.held['value'] = nxt
         self.write(spec, nxt)
+        if self.pending is not None:
+            self.held['value'] = prev
 
     def release(self, send):
         """Release held control; restore initial value if send is False."""
@@ -1086,6 +1094,7 @@ class App:
         guard = self.oneknob_guard(spec, value) or self.slot_guard(spec)
         if guard is not None and not confirmed:
             self.pending = (spec, value, time.time() + 10.0)
+            self.pending_guard = guard
             self.say(f'press y to send {self.name_of(spec)} -> {value}, '
                      f'anything else cancels - {guard[0]}', seconds=10.0)
             return
@@ -1101,8 +1110,10 @@ class App:
         elif spec[P_NUM] in FX_SLOTS.get(self.model, {}):
             self.forget_fx()
         if spec[P_NUM] in RECOMPUTES.get(self.unit_name, {}):
-            self.recompute_at = time.time()
-            self.recompute_why = RECOMPUTES[self.unit_name][spec[P_NUM]]
+            if not (self.unit_name == 'mbcomp' and spec[P_NUM] == 326
+                    and self.cache.get((self.channel, 325)) != 1):
+                self.recompute_at = time.time()
+                self.recompute_why = RECOMPUTES[self.unit_name][spec[P_NUM]]
         self.regate(spec)
         if (self.unit_name == 'pitchfix'
                 and self.settings.get('pitchfix_cache')):

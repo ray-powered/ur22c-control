@@ -1032,6 +1032,229 @@ def test_pitchfix_key_labels_and_scale_note_sync():
         t.close()
 
 
+def test_mbcomp_graphs_react_to_parameters():
+    """CROSSOVER BANDS and BAND CURVES reflect Gain, Crossover, Threshold, Ratio, Bypass."""
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        check('M.B.Comp opens for dynamic graph checks',
+              t.goto_unit('mbcomp'), head(t))
+        body = '\n'.join(t.lines())
+        check('CROSSOVER BANDS block is drawn', 'CROSSOVER BANDS' in body, body[:400])
+        check('BAND CURVES block is drawn', 'BAND CURVES' in body, body)
+        for tag in ('L -20dB 2.0:1', 'M -20dB 2.0:1', 'H -20dB 2.0:1'):
+            check('BAND CURVES draws header %r' % tag, tag in body, body)
+        check('CROSSOVER BANDS shows default 125Hz and 3.35kHz crossovers',
+              '125Hz' in body and '3.35kHz' in body, body)
+
+        def band_block_slice():
+            lines = t.lines()
+            top = next(i for i, l in enumerate(lines) if 'CROSSOVER BANDS' in l)
+            bot = next(i for i, l in enumerate(lines) if 'BAND CURVES' in l)
+            return '\n'.join(lines[top:bot])
+
+        before_fill = band_block_slice().count('█')
+        t.send('/LowGain\n', 0.5)
+        t.send('=10\n', 0.5)
+        after_fill = band_block_slice().count('█')
+        check('lowering LowGain drops the LOW block fill height',
+              after_fill < before_fill, '%d -> %d' % (before_fill, after_fill))
+
+        t.send('/LMxover\n', 0.5)
+        t.send('=60\n', 0.5)
+        after_xo = band_block_slice()
+        check('raising LMxover updates the crossover tag from 125Hz',
+              '125Hz' not in after_xo, after_xo)
+
+        t.send('/LowThreshold\n', 0.5)
+        t.send('=85\n', 0.5)
+        after_thr = '\n'.join(t.lines())
+        check('changing LowThreshold updates the L curve header',
+              'L -20dB' not in after_thr and 'L -42dB' in after_thr, after_thr)
+
+        t.send('/LowBypass\n', 0.5)
+        t.send('\r' + RIGHT + '\r', 0.5)
+        after_byp = '\n'.join(t.lines())
+        check('bypassing LOW shows L BYPASS in BAND CURVES',
+              'L BYPASS' in after_byp, after_byp)
+        check('bypassing LOW renders shaded block in CROSSOVER BANDS',
+              '░' in band_block_slice(), band_block_slice())
+
+        t.send('q', 0.4)
+    finally:
+        t.close()
+
+
+def test_streaming_gate_comp_ducker_curves_react():
+    """GATE, COMP, and DUCKER graphs track handles, headroom, and bypass."""
+    import urpanel
+
+    class GridWin:
+        def __init__(self, h=14, w=48):
+            self.h, self.w = h, w
+            self.rows = [[' '] * w for _ in range(h)]
+
+        def getmaxyx(self):
+            return self.h, self.w
+
+        def addnstr(self, y, x, text, n, attr=0):
+            for i, ch in enumerate(str(text)[:n]):
+                if 0 <= y < self.h and 0 <= x + i < self.w:
+                    self.rows[y][x + i] = ch
+
+        def text(self):
+            return '\n'.join(''.join(r) for r in self.rows)
+
+        def find_char(self, ch):
+            for y, r in enumerate(self.rows):
+                for x, c in enumerate(r):
+                    if c == ch:
+                        return y, x
+            return None
+
+    def make_get(unit_cls, overrides=None, focus=None):
+        vals = {name: spec[urpanel.P_DEF]
+                for name, spec in urengine.unit_params(unit_cls)}
+        if overrides:
+            vals.update(overrides)
+
+        class Get:
+            focus_name = focus
+
+            def spec(self, n):
+                return getattr(unit_cls, n, None)
+
+            def __call__(self, n):
+                return vals.get(n)
+        return Get()
+
+    C = lambda n: n << 8
+
+    # 1. GATE: Threshold moves T horizontally, Range moves R vertically without fake -60 floor
+    g_def = GridWin()
+    urpanel.gate_curve(g_def, 0, 0, 46, 13,
+                       make_get(urproto.UR22C_Params_Gate), C)
+    def_t = g_def.find_char('T')
+    def_r = g_def.find_char('R')
+    check('Gate default (Thr=-50, Range=-56) draws no fake yellow floor left of T',
+          def_t is not None and def_r is not None
+          and '▄' not in g_def.rows[def_r[0]][4:def_t[1]]
+          and '▀' not in g_def.rows[def_r[0]][4:def_t[1]],
+          g_def.text())
+    g1 = GridWin()
+    urpanel.gate_curve(g1, 0, 0, 46, 13,
+                       make_get(urproto.UR22C_Params_Gate,
+                                {'Threshold': 53, 'Range': 33}), C)
+    g2 = GridWin()
+    urpanel.gate_curve(g2, 0, 0, 46, 13,
+                       make_get(urproto.UR22C_Params_Gate,
+                                {'Threshold': 63, 'Range': 63}), C)
+    t1, t2 = g1.find_char('T'), g2.find_char('T')
+    r1, r2 = g1.find_char('R'), g2.find_char('R')
+    check('Gate T handle moves right when Threshold rises',
+          t1 is not None and t2 is not None and t2[1] > t1[1],
+          '%r -> %r' % (t1, t2))
+    check('Gate R handle moves up when Range is shallower',
+          r1 is not None and r2 is not None and r2[0] < r1[0],
+          '%r -> %r' % (r1, r2))
+    g_zero = GridWin()
+    urpanel.gate_curve(g_zero, 0, 0, 46, 13,
+                       make_get(urproto.UR22C_Params_Gate,
+                                {'Threshold': 23, 'Range': 73}), C)
+    rz = g_zero.find_char('R')
+    check('Gate R handle aligns with 0dB line when Range is +0dB (even at Thr=-50dB)',
+          rz is not None and ''.join(g_zero.rows[rz[0]][:3]).strip() == '0',
+          '%r\n%s' % (rz, g_zero.text()))
+    gb = GridWin()
+    urpanel.gate_curve(gb, 0, 0, 46, 13,
+                       make_get(urproto.UR22C_Params_Gate, {'Bypass': 1}), C)
+    check('Gate Bypass draws BYPASS state cleanly',
+          'BYPASS' in gb.text() and gb.find_char('T') is None, gb.text())
+
+    # 2. COMP: +18dB Gain headroom raises R handle, Bypass disables
+    c1 = GridWin()
+    urpanel.comp_curve_threshold(c1, 0, 0, 46, 13,
+                                 make_get(urproto.UR22C_Params_Comp,
+                                          {'Gain': 0}), C)
+    c2 = GridWin()
+    urpanel.comp_curve_threshold(c2, 0, 0, 46, 13,
+                                 make_get(urproto.UR22C_Params_Comp,
+                                          {'Gain': 180}), C)
+    cr1, cr2 = c1.find_char('R'), c2.find_char('R')
+    check('Comp R handle rises above 0dB when +18dB Gain is applied',
+          cr1 is not None and cr2 is not None and cr2[0] < cr1[0],
+          '%r -> %r\n%s' % (cr1, cr2, c2.text()))
+    check('Comp T handle sits at Threshold knee',
+          c1.find_char('T') is not None, c1.text())
+    cb = GridWin()
+    urpanel.comp_curve_threshold(cb, 0, 0, 46, 13,
+                                 make_get(urproto.UR22C_Params_Comp,
+                                          {'Bypass': 1}), C)
+    check('Comp Bypass draws BYPASS state cleanly',
+          'BYPASS' in cb.text() and cb.find_char('T') is None, cb.text())
+
+    # 3. DUCKER: fixed Y-axis moves R vertically; Attack/Decay move A/D independently
+    d1 = GridWin()
+    urpanel.ducker_curve(d1, 0, 0, 46, 13,
+                         make_get(urproto.UR22C_Params_Ducker,
+                                  {'Range': 13, 'Attack': 80, 'Decay': 20}), C)
+    d2 = GridWin()
+    urpanel.ducker_curve(d2, 0, 0, 46, 13,
+                         make_get(urproto.UR22C_Params_Ducker,
+                                  {'Range': 61, 'Attack': 260, 'Decay': 110}), C)
+    dr1, dr2 = d1.find_char('R'), d2.find_char('R')
+    da1, da2 = d1.find_char('A'), d2.find_char('A')
+    dd1, dd2 = d1.find_char('D'), d2.find_char('D')
+    check('Ducker R handle moves up on fixed dB axis when Range shrinks',
+          dr1 is not None and dr2 is not None and dr2[0] < dr1[0],
+          '%r -> %r' % (dr1, dr2))
+    check('Ducker A handle moves right when Attack increases',
+          da1 is not None and da2 is not None and da2[1] > da1[1],
+          '%r -> %r' % (da1, da2))
+    check('Ducker D handle moves right when Decay increases',
+          dd1 is not None and dd2 is not None and dd2[1] > dd1[1],
+          '%r -> %r' % (dd1, dd2))
+
+
+def test_oneknob_guard_opens_modal_popup():
+    """Enabling 1-Knob with edited band values opens a centered modal popup."""
+    t = Fx('--offline', '-M', 'ur22c')
+    try:
+        check('M.B.Comp opens for 1-Knob modal check',
+              t.goto_unit('mbcomp'), head(t))
+        t.send('/LowThreshold\n', 0.5)
+        t.send('=90\n', 0.5)
+
+        t.send('/OneKnobEnabled\n', 0.5)
+        t.send('\r' + RIGHT, 0.5)
+        modal = '\n'.join(t.lines())
+        check('enabling 1-Knob pops centered modal ENABLE 1-KNOB?',
+              'ENABLE 1-KNOB?' in modal and '[y] Confirm' in modal, modal)
+        check('bottom bar does not repeat press y prompt underneath modal',
+              'press y to send' not in modal, modal)
+
+        t.send('n', 0.5)
+        after_no = '\n'.join(t.lines())
+        check('pressing n dismisses 1-Knob modal and cancels',
+              'ENABLE 1-KNOB?' not in after_no and 'Cancelled' in status(t),
+              after_no)
+        check('OneKnobEnabled stays off after cancel',
+              'asks before it writes' in foot(t) and '1-KNOB' in after_no
+              and 'OFF ─' in after_no, after_no)
+
+        t.send('=1\n', 0.5)
+        modal2 = '\n'.join(t.lines())
+        check('setting OneKnobEnabled=1 opens the modal popup too',
+              'ENABLE 1-KNOB?' in modal2, modal2)
+        t.send('y', 0.5)
+        after_yes = '\n'.join(t.lines())
+        check('pressing y confirms and closes the modal',
+              'ENABLE 1-KNOB?' not in after_yes and 'raw 1' in foot(t),
+              after_yes)
+        t.send('q', 0.4)
+    finally:
+        t.close()
+
+
 if __name__ == '__main__':
     test_preset_builder_puts_device_state_first()
     print()
@@ -1081,6 +1304,9 @@ if __name__ == '__main__':
     test_pitchfix_settings_menu_in_urfx()
     test_pitchfix_cache_save_restore_and_decline()
     test_pitchfix_key_labels_and_scale_note_sync()
+    test_mbcomp_graphs_react_to_parameters()
+    test_streaming_gate_comp_ducker_curves_react()
+    test_oneknob_guard_opens_modal_popup()
     print()
     if FAILURES:
         print('%d failed: %s' % (len(FAILURES), ', '.join(FAILURES)))
