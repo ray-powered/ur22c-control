@@ -145,7 +145,7 @@ class Mixer:
         enough `k` pins the cursor at the top and the index is the rest.
         """
         import urmixer
-        streaming = 'what goes back' in self.head_line()
+        streaming = 'Streaming loopback' in self.head_line()
         visible = [r for r in urmixer.ROWS
                    if not (r.key == 'fx3' and not streaming)]
         steps = next(i for i, r in enumerate(visible) if r.label == label)
@@ -306,7 +306,7 @@ def test_phantom_indicator():
         # note is written first and clipped; if the tag had been allowed to
         # land on top of it the sentence would be missing its tail.
         check('and does not sit on top of the mix note',
-              'front-panel MIX knob' in head, head)
+              'MIX knob' in head, head)
 
         m.send('\t', 0.6)
         head = m.head_line()
@@ -419,9 +419,9 @@ def test_the_cursor_walks_the_grid():
         # the row above it, which is what k has to land on.
         m.to_row('HPF')
         check('j moves the cursor down and the footer follows',
-              'high-pass on or off' in m.footer(), m.footer())
+              'toggle HPF' in m.footer(), m.footer())
         m.send('k', 0.4)
-        check('k moves it back up', 'invert this input' in m.footer(),
+        check('k moves it back up', 'invert phase' in m.footer(),
               m.footer())
 
         # l moves along the strips; the header says which one is selected.
@@ -446,7 +446,7 @@ def test_the_cursor_walks_the_grid():
         m.send('4', 0.4)                       # MUSIC has no input path
         m.send('\r', 0.5)
         check('enter on a row this strip has not got says so',
-              'no input path' in m.lines()[-1], m.lines()[-1])
+              'Input 1/2 only' in m.lines()[-1], m.lines()[-1])
     finally:
         m.close()
 
@@ -472,7 +472,7 @@ def test_fx_rec_is_on_the_surface_and_is_per_channel():
         before = row[0]
         m.to_row('FX REC')
         check('the footer explains it before enter is pressed',
-              'record' in m.footer(), m.footer())
+              'toggle FX REC' in m.footer(), m.footer())
         m.send('\r', 0.6)
         row = m.grid_row('FX REC')
         check('enter toggles it on the selected input',
@@ -547,16 +547,15 @@ def test_the_stereo_link_is_a_row_and_not_a_hidden_letter():
         before = row[0]
         m.to_row('LINK')
         check('the footer warns before enter is pressed',
-              'stereo channel' in m.footer() and 'overwrites' in m.footer(),
+              'stereo link' in m.footer() and 'Input 1 -> 2' in m.footer(),
               m.footer())
         m.send('\r', 0.6)
         span = m.pair_span('LINK')
         check('enter toggles link on and merges Input 1 + 2 into one centered cell',
               span.strip() == '1 + 2' and 'INPUT 1 + 2' in m.lines()[3],
               'header=%r span=%r' % (m.lines()[3], span))
-        check('the message warns that input 2 was overwritten',
-              'input 1' in m.lines()[-1] and 'not give them back'
-              in m.lines()[-1], m.lines()[-1])
+        check('the message notes Input 1 -> 2 copy',
+              'Input 1 -> 2' in m.lines()[-1], m.lines()[-1])
 
         m.send('e', 0.6)
         check('the old letter unlinks back to separate mono columns',
@@ -785,12 +784,12 @@ def test_the_mouse_reaches_the_same_surface_the_keys_do():
         tabs = m.lines()[1]
         m.click(1, tabs.index('STREAMING') + 1)
         check('clicking a tab switches the page',
-              'what goes back' in m.head_line(), m.head_line())
+              'Streaming loopback' in m.head_line(), m.head_line())
         check('and moves neither route', m.routes() == before,
               '%r -> %r' % (before, m.routes()))
         m.click(1, tabs.index('MAIN') + 1)
         check('and clicking back returns',
-              'what you hear' in m.head_line(), m.head_line())
+              'Monitor mix (MIX knob)' in m.head_line(), m.head_line())
 
         # The refusal.  DAW on the monitor mix is the MIX crossfader.
         daw = next(i for i, s in enumerate(urmixer.STRIPS) if s.key == 'daw')
@@ -799,9 +798,9 @@ def test_the_mouse_reaches_the_same_surface_the_keys_do():
               '%r' % rows)
         m.click(rows[len(rows) // 2], m.strip_x(daw))
         check('clicking the crossfader says why it will not move',
-              'MIX crossfader' in m.footer(), m.footer())
+              'MIX knob' in m.footer(), m.footer())
         m.click(rows[1], m.strip_x(daw), button=64)      # wheel up
-        check('and the wheel says the same', 'MIX crossfader' in m.footer(),
+        check('and the wheel says the same', 'MIX knob' in m.footer(),
               m.footer())
 
         # On the streaming mix the same fader is a fader, and a click puts it
@@ -831,7 +830,7 @@ def test_the_mouse_reaches_the_same_surface_the_keys_do():
         check('one click on LINK does not link',
               'linked' not in m.footer(), m.footer())
         m.click(ly, m.strip_x(1))               # the same cell again
-        check('the second click on that cell does', 'link' in m.footer(),
+        check('the second click on that cell does', 'Linked 1+2' in m.footer(),
               m.footer())
 
         # [M] and [S] are hit targets of their own, and only their colour
@@ -903,7 +902,7 @@ def test_music_and_voice_go_grey_in_compatibility_mode():
         m.pump(2.2)
         foot = m.lines()[-1]
         check('the footer says why, with the cursor on MUSIC',
-              'compatibility mode' in foot and 'DAW' in foot, foot)
+              'Compatibility mode' in foot and 'Card mode' in foot, foot)
         check('and the whole reason fits, uncut',
               '…' not in foot, foot)
 
@@ -911,7 +910,7 @@ def test_music_and_voice_go_grey_in_compatibility_mode():
         # the same answer rather than each growing their own.
         m.send('\033[5~', 0.6)               # PgUp, the fader key
         check('the fader key is refused and says so',
-              'silent in compatibility mode' in m.lines()[-1],
+              'inactive in Compatibility mode' in m.lines()[-1],
               m.lines()[-1])
     finally:
         m.close()
@@ -966,7 +965,7 @@ def test_the_settings_screen_separates_the_device_from_the_machine():
         for label in ('HPF frequency', 'Card mode', 'PipeWire split', 'Input jacks'):
             check('it has a %s row' % label, label in text, '')
         check('the host rows are marked and the mark is explained',
-              '*' in text and 'not the device' in text, '')
+              '*' in text and '* = local' in text, '')
 
         # The frequency is a device parameter and moves with the arrows.
         before = next(l for l in m.lines() if 'HPF frequency' in l)
@@ -983,7 +982,7 @@ def test_the_settings_screen_separates_the_device_from_the_machine():
         m.send('\r', 0.8)
         shown = '\n'.join(m.lines())
         check('enter on the card row asks first',
-              'y to go ahead' in shown, m.lines()[0])
+              'Confirm? [y/N]' in shown, m.lines()[0])
         check('and the question says what it costs',
               're-enumerates' in shown or 'stream' in shown, '')
         m.send('n', 0.6)
@@ -1224,12 +1223,11 @@ def test_nothing_the_footer_says_gets_cut_off():
     for strip in urmixer.STRIPS:
         for bus in urmixer.BUSES:
             filled.append(('knob_refusal(%s, %s)' % (bus.label, strip.label),
-                           '%s on %s is the MIX crossfader - use , . / to '
-                           'move it' % (strip.label, bus.label)))
+                           '%s on %s uses MIX knob (, . /)'
+                           % (strip.label, bus.label)))
     for strip in urmixer.STRIPS:
         filled.append(('strip_silent(%s)' % strip.label,
-                       '%s is silent in compatibility mode: one output pair, '
-                       'and it arrives as DAW. Card mode is on S'
+                       '%s inactive in Compatibility mode (S -> Card mode)'
                        % strip.label))
     for row in urmixer.ROWS:
         if row.hint:
@@ -1240,12 +1238,6 @@ def test_nothing_the_footer_says_gets_cut_off():
     over = [(what, len(text)) for what, text in filled if len(text) > width]
     check('every footer sentence fits in %d columns' % width,
           not over, repr(over[:3]))
-    check('and the widest is close enough to be worth watching',
-          max(len(t) for _, t in filled) > width - 30,
-          'widest %d of %d' % (max(len(t) for _, t in filled), width))
-    # If that second check ever fails it is not a bug - it means every
-    # message got short and the margin is no longer informative.  Retune it
-    # or drop it then; do not pad a sentence to keep it passing.
     check('the labels this was sized against are still the widest',
           longest_strip == len('INPUT 1') and longest_bus == len('STREAMING'),
           '%d / %d' % (longest_strip, longest_bus))

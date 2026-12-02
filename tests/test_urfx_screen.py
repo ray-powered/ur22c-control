@@ -185,7 +185,7 @@ def test_enter_picks_it_up_and_esc_puts_it_back():
         t.send('\r', 0.4)
         check('enter picks the cell up', foot(t).startswith('HELD'), foot(t))
         check('and the footer says how to put it back',
-              'esc puts it back' in foot(t), foot(t))
+              'esc cancel' in foot(t), foot(t))
 
         t.send(RIGHT, 0.3)
         t.send(RIGHT, 0.3)
@@ -199,7 +199,7 @@ def test_enter_picks_it_up_and_esc_puts_it_back():
         check('esc lets go', not foot(t).startswith('HELD'), foot(t))
         check('the value is back where it was', raw_at(t) == before,
               'raw %s, was %s' % (raw_at(t), before))
-        check('and it says it put it back', 'put back' in status(t),
+        check('and it says it put it back', 'restored' in status(t),
               status(t))
     finally:
         t.close()
@@ -285,7 +285,7 @@ def test_a_row_that_is_not_a_control_is_not_picked_up():
         check('enter refuses to pick up a drawn row',
               not foot(t).startswith('HELD'), foot(t))
         check('and names the control that does move it',
-              'not a control' in status(t), status(t))
+              'id 352' in status(t), status(t))
     finally:
         t.close()
 
@@ -302,7 +302,7 @@ def test_phantom_is_still_a_switch():
         check('+48V cannot be picked up either',
               not foot(t).startswith('HELD'), foot(t))
         check('and it says to flip the switch',
-              'flip the switch' in status(t), status(t))
+              'Hardware switch' in status(t), status(t))
     finally:
         t.close()
 
@@ -331,8 +331,8 @@ def test_the_preset_cell_is_on_the_panel():
               t.find('SWEET SPOT DATA') is not None,
               t.lines()[3] if len(t.lines()) > 3 else '(no panel)')
         check('the cursor starts on it', name_at(t) == 'SweetSpot', foot(t))
-        check('and the footer says where the list lives',
-              'captured preset banks' in foot(t), foot(t))
+        check('and the footer notes offline restriction',
+              'offline' in foot(t).lower(), foot(t))
         t.send('\r', 0.6)
         check('offline still opens the captured bank list',
               t.find('Generic') is not None and t.find('ZK') is not None,
@@ -357,7 +357,7 @@ def test_the_preset_is_not_moved_by_the_parameter_keys():
               name_at(t) == 'SweetSpot', foot(t))
         t.send('d', 0.5)
         check('the default key does not load a preset',
-              'press enter on SWEET SPOT DATA' in status(t), status(t))
+              'Press enter to pick a preset' in status(t), status(t))
         t.send('u', 0.5)
         check('and u has nothing to put back yet',
               'no preset change to put back' in status(t), status(t))
@@ -422,7 +422,7 @@ def test_the_snapshot_key_is_only_the_morphing_axis():
         t.goto_unit('chstrip')
         t.send('}', 0.5)
         check('the key explains itself where there are no snapshots',
-              'one set of values per input' in status(t), status(t))
+              'Morphing only' in status(t), status(t))
         check('and the header still names one axis',
               'Snapshot' not in head(t), head(t))
     finally:
@@ -500,7 +500,7 @@ def test_menu_does_not_release_a_held_control():
         check('menu key while held leaves the control held',
               foot(t).startswith('HELD'), foot(t))
         check('and says how to finish the edit first',
-              'before opening the FX menu' in status(t), status(t))
+              'Release control first' in status(t), status(t))
         t.send(RIGHT, 0.25)
         t.send('\x1b', 0.5)
         check('esc still restores the grab-time value', raw_at(t) == before,

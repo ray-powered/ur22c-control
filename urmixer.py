@@ -36,8 +36,7 @@ SEED_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 # Sample-rate gate explanations for parameters that silently ignore writes above 96 kHz.
 REFUSED_WHY = {
-    270: ('M.B.Comp runs at 44.1/48/88.2/96 kHz only, and the device is '
-          'parked above that - change the rate, then pick it again'),
+    270: 'M.B.Comp requires <= 96 kHz',
 }
 
 # Selector values gated by a maximum sample rate: {param_id: {val: (max_hz, label)}}.
@@ -185,9 +184,9 @@ class Bus:
 BUSES = [
     Bus('mon', 'MAIN', 'Monitor', (10, 11), knob=('Input', 'DAW'),
         input_pan=False,
-        note='what you hear; INPUT and DAW here are the front-panel MIX knob'),
+        note='Monitor mix (MIX knob)'),
     Bus('stream', 'STREAMING', 'Streaming', (52, 53),
-        note='what goes back to the computer as the UR22C Streaming input'),
+        note='Streaming loopback'),
 ]
 
 
@@ -307,8 +306,7 @@ def _streaming_pool_unavailable(mx, spec, channel):
             used_by.append(r['label'])
     if len(used_by) < target['sets']:
         return {}
-    why = ('all %d Ducker DSP instances are in use (%s) — turn one off first'
-           % (target['sets'], ', '.join(used_by)))
+    why = 'All %d Ducker slots in use (%s)' % (target['sets'], ', '.join(used_by))
     return {v: why for v in range(spec[P_MIN], spec[P_MAX] + 1) if v != 0}
 
 
@@ -328,18 +326,14 @@ def _refusal_reason(mx, channel, param):
                     return next(iter(pool_why.values()))
                 break
     if param == 267:
-        return ('Ducker has only 2 hardware DSP instances across DAW / '
-                'Music / Voice — turn one off on another strip first')
+        return '2 Ducker instances max (DAW/Music/Voice)'
     if param in (182, 183):
         values = getattr(mx, 'values', {})
         if values.get((INPUT_CHANNELS[0], 0)) == 1:
-            return ('only Ch.Strip runs on stereo-linked inputs (unlink to '
-                    'use amps or Pitch Fix)')
-        return ('DSP effect slot/resource limit reached — free another FX '
-                'slot first')
+            return 'stereo-linked inputs use Ch.Strip only'
+        return 'DSP FX slot limit reached'
     if param == 264:
-        return ('STREAMING slot 3 DSP resource limit reached — free another '
-                'effect first')
+        return 'STREAMING FX 3 DSP limit reached'
     return None
 
 
@@ -620,8 +614,7 @@ class Mixer:
         """Return a warning if strip has no host audio path in the current USB config."""
         if strip is None or strip.stem != 'Music' or not self.compat_mode():
             return None
-        return ('%s is silent in compatibility mode: one output pair, and '
-                'it arrives as DAW. Card mode is on S' % strip.label)
+        return '%s inactive in Compatibility mode (S -> Card mode)' % strip.label
 
     def unavailable(self, spec, channel=None):
         """Return {value: reason} for selector options unavailable on hardware."""
@@ -632,19 +625,15 @@ class Mixer:
         if limits:
             for value, (ceiling, what) in limits.items():
                 if self.rate is not None and self.rate > ceiling:
-                    out[value] = ('%s needs %g kHz or less; the device is '
-                                  'running at %g kHz' % (what, ceiling / 1000.0,
-                                                         self.rate / 1000.0))
+                    out[value] = '%s requires <= %g kHz (current: %g kHz)' % (
+                        what, ceiling / 1000.0, self.rate / 1000.0)
                 elif self.rate is None and spec[P_NUM] in self.refused:
-                    out[value] = ('%s was refused - it runs at %g kHz and '
-                                  'under, and the rate cannot be read while '
-                                  'the device is idle'
-                                  % (what, ceiling / 1000.0))
+                    out[value] = '%s refused (requires <= %g kHz)' % (
+                        what, ceiling / 1000.0)
         if spec[P_NUM] in (182, 183):
             values = getattr(self, 'values', {})
             if values.get((INPUT_CHANNELS[0], 0)) == 1:
-                why = ('not available while Input 1 + 2 are stereo linked '
-                       '(only Ch.Strip runs on a linked pair)')
+                why = 'stereo-linked inputs use Ch.Strip only'
                 for val in LINK_EVICTS:
                     out[val] = why
         out.update(_streaming_pool_unavailable(self, spec, channel))
@@ -668,9 +657,9 @@ class Mixer:
         why = _refusal_reason(self, ch, param)
         name = self.param_label(param)
         if why:
-            self.say('%s: the device refused it - %s' % (name, why), 8.0)
+            self.say('%s refused: %s' % (name, why), 8.0)
         else:
-            self.say('%s: the device did not take that write' % name, 5.0)
+            self.say('%s write rejected' % name, 5.0)
 
     def meter(self, slot):
         if self.demo_meters:
@@ -812,22 +801,20 @@ class Row:
 
 ROWS = [
     Row('link', 'LINK', scope='input',
-        hint='enter: one stereo channel - overwrites input 2'),
+        hint='enter: stereo link (copies Input 1 -> 2)'),
     Row('pad', 'PAD', scope='input',
-        hint='enter: input level, +4 dBu line or -10 dBV instrument'),
-    Row('phase', 'PHASE', scope='input', hint='enter: invert this input'),
-    Row('hpf', 'HPF', scope='input',
-        hint='enter: high-pass on or off - this switch is per channel'),
+        hint='enter: +4 dBu / -10 dBV'),
+    Row('phase', 'PHASE', scope='input', hint='enter: invert phase'),
+    Row('hpf', 'HPF', scope='input', hint='enter: toggle HPF'),
     Row('fx1', 'FX 1', scope='input',
-        hint='enter: pick a unit for slot 1   space: bypass it'),
+        hint='enter: FX 1   space: bypass'),
     Row('fx2', 'FX 2', scope='input',
-        hint='enter: pick a unit for slot 2   space: bypass it'),
+        hint='enter: FX 2   space: bypass'),
     Row('fx3', 'FX 3',
-        hint='enter: pick Gate, Comp, Ducker, or M.B.Comp   space: bypass'),
-    Row('rec', 'FX REC', scope='input',
-        hint='enter: record the insert effect, or hear it and record dry'),
+        hint='enter: FX 3   space: bypass'),
+    Row('rec', 'FX REC', scope='input', hint='enter: toggle FX REC'),
     Row('rev', 'REV', scope='input',
-        hint='enter: reverb send   (on REV-X: where the return goes)'),
+        hint='enter: reverb send (REV-X: return bus)'),
     Row('pan', 'PAN', hint='enter: pan'),
     Row('level', 'LEVEL', line='level', hint='enter: fader'),
     Row('ms', 'M / S', line='ms', hint='enter: mute   space: solo'),
@@ -857,10 +844,8 @@ def row_index(key):
 def pan_spec(mx, strip):
     """Return (pan_spec, None) for strip on the active bus, or (None, reason)."""
     if not BUSES[mx.bus].pan_offered(strip):
-        return None, ('%s has no pan on %s - on a UR22C the inputs pan into '
-                      'the streaming mix only, the normal mix sums them to '
-                      'the centre (UR22C manual, Channel Area)'
-                      % (strip.label, BUSES[mx.bus].label))
+        return None, '%s: no pan on %s (STREAMING only)' % (
+            strip.label, BUSES[mx.bus].label)
     spec = mx.bus_spec(strip, 'Pan')
     if spec is None:
         return None, '%s has no pan on this bus' % strip.label
@@ -1019,15 +1004,13 @@ def link_toggle(mx):
     if on:
         normalize_sel(mx)
     if not on:
-        mx.say("unlinked - input 2 keeps the settings it took from input 1",
-               4.0)
+        mx.say('Unlinked', 3.0)
         return
     if lost:
-        mx.say('linked - dropped ' + ', '.join(lost) +
-               "; input 2 now carries input 1's settings (unlinking will not give them back)", 4.0)
+        mx.say('Linked 1+2 (dropped %s; copied Input 1 -> 2)'
+               % ', '.join(lost), 4.0)
     else:
-        mx.say("linked - input 2 now carries input 1's settings, and "
-               'unlinking will not give them back', 4.0)
+        mx.say('Linked 1+2 (copied Input 1 -> 2)', 3.0)
 
 
 def act(stdscr, mx, strip, row, alt=False):
@@ -1059,19 +1042,19 @@ def act(stdscr, mx, strip, row, alt=False):
     if row.key == 'level':
         if strip.fx_only or mx.bus_spec(strip, 'Volume') is None:
             if strip.fx_only:
-                mx.say('MASTER level is the analog front-panel knob')
+                mx.say('MASTER level uses front-panel knob')
             else:
                 mx.say('%s has no fader on this bus' % strip.label)
             return
         if BUSES[mx.bus].knob_owned(strip):
-            mx.say('%s on %s is the MIX crossfader - use , . / to move it'
+            mx.say('%s on %s uses MIX knob (, . /)'
                    % (strip.label, BUSES[mx.bus].label), 2.5)
             return
         mx.adjust = row.key
         return
     if row.key == 'ms':
         if strip.fx_only:
-            mx.say('MASTER has no digital mute or solo - use front-panel knob')
+            mx.say('MASTER has no digital mute/solo')
             return
         if alt:
             spec = mx.bus_spec(strip, 'Solo')
@@ -1106,16 +1089,14 @@ def act(stdscr, mx, strip, row, alt=False):
                           if (mx.linked() and strip.is_input) else route['label'])
             pick_value(stdscr, mx, type_spec, fx3_chs,
                        '%s - STREAMING FX 3' % pick_label,
-                       'set the effect type here; space toggles its enabled '
-                       'state independently')
+                       'space toggles bypass')
         return
 
     if not row.has(strip, mx.model):
         if strip.fx_only:
-            mx.say('MASTER only has insert FX on STREAMING FX 3 (M.B.Comp)')
+            mx.say('MASTER only supports STREAMING FX 3')
         else:
-            mx.say('%s has no input path - %s is an INPUT 1 and 2 row'
-                   % (strip.label, row.label))
+            mx.say('Input 1/2 only')
         return
 
     if row.key == 'link':
@@ -1136,9 +1117,7 @@ def act(stdscr, mx, strip, row, alt=False):
             pick_label = ('INPUT 1 + 2'
                           if (mx.linked() and strip.is_input) else strip.label)
             pick_value(stdscr, mx, mx.spec('InputFX%sType' % slot), chs,
-                       '%s - FX SLOT %s' % (pick_label, slot),
-                       'loading a slot reloads that unit from the stored '
-                       'scene - set the slot first, then dial it in')
+                       '%s - FX SLOT %s' % (pick_label, slot))
     elif row.key == 'rev':
         mx.adjust = row.key
 
@@ -1340,18 +1319,17 @@ def draw(stdscr, mx):
     fader_h = max(1, y_fader_bot - y_fader_top + 1)
 
     # header
-    compact = w < 78
     if mx.backend.kind == 'offline':
-        tag = ' ○ OFFLINE ' if compact else ' ○ OFFLINE — nothing is sent to hardware '
+        tag = ' ○ OFFLINE '
         tag_attr = curses.color_pair(6) | curses.A_BOLD
     elif not mx.connected:
-        tag = ' ✕ LOCKED ' if compact else ' ✕ DISCONNECTED — waiting for card (LOCKED) '
+        tag = ' ✕ DISCONNECTED '
         tag_attr = curses.color_pair(3) | curses.A_BOLD | curses.A_REVERSE
     else:
         info = getattr(mx.backend, 'card_info', None) or {}
         card_tag = (' [#%s]' % info['index']
                     if info.get('index') is not None else '')
-        tag = (' ● LIVE%s ' if compact else ' ● LIVE%s — writes go to the device ') % card_tag
+        tag = ' ● LIVE%s ' % card_tag
         tag_attr = curses.color_pair(3) | curses.A_BOLD
     put(stdscr, 0, 0, ' %s MIXER ' % mx.model.upper(),
         curses.A_BOLD | curses.A_REVERSE)
@@ -1647,8 +1625,7 @@ def show_help(stdscr):
 def input_only(mx, strip):
     if strip.is_input:
         return True
-    mx.say('%s has no input path - that key works on INPUT 1 and 2'
-           % strip.label)
+    mx.say('Input 1/2 only')
     return False
 
 
@@ -1841,18 +1818,16 @@ def settings_rows(mx):
     return [
         {'key': 'hpf', 'label': 'HPF frequency', 'value': shown,
          'spec': spec, 'raw': value,
-         'note': 'shared high-pass cutoff frequency across both inputs'},
+         'note': 'Shared HPF cutoff for Input 1/2'},
         {'key': 'card', 'label': 'Card mode', 'value': cfg_text, 'raw': cfg,
          'host': True,
-         'note': 'USB configuration; switching re-enumerates the card '
-                 '(requires root)'},
+         'note': 'USB mode; re-enumerates device (requires sudo)'},
         {'key': 'split', 'label': 'PipeWire split', 'value': split_text,
          'raw': split, 'host': True,
-         'note': 'virtual audio devices (Music, Voice, DAW); desktop: on, DAW: off'},
+         'note': 'Virtual Music/Voice/DAW routing (desktop: on, DAW: off)'},
         {'key': 'jacks', 'label': 'Input jacks', 'value': jack_text,
          'raw': jacks, 'host': True,
-         'note': 'PipeWire capture layout for Input 1/2 (takes effect after '
-                 'PipeWire restart)'},
+         'note': 'PipeWire Input 1/2 layout (applies after restart)'},
     ]
 
 
@@ -1865,8 +1840,6 @@ def settings_screen(stdscr, mx, row=0):
         put(stdscr, 0, 2, ' SETTINGS ', curses.A_REVERSE | curses.A_BOLD)
         put(stdscr, 0, 15, '%s   %s' % (mx.model.upper(), mx.backend.kind),
             curses.color_pair(2))
-        put(stdscr, 0, 40, ('a * marks a row that changes this machine, not '
-                            'the device')[:max(0, w - 42)], curses.A_DIM)
         for i, r in enumerate(rows):
             y = 2 + i * 3
             sel = i == row
@@ -1890,8 +1863,7 @@ def settings_screen(stdscr, mx, row=0):
                     put(stdscr, y_foot + i, 4, line,
                         curses.color_pair(5) | curses.A_BOLD)
             y_foot += 2
-        foot = ('arrows move   left/right or enter changes the row   '
-                'q or esc goes back      * = this machine, not the device')
+        foot = 'arrows move   enter/h/l change   q/esc back   * = local'
         put(stdscr, min(h - 1, y_foot), 4, foot[:w - 5], curses.color_pair(5))
         stdscr.refresh()
 
@@ -1924,8 +1896,8 @@ def ask(stdscr, question, lines):
                 put(stdscr, y, 4, part)
                 y += 1
         y += 1
-    put(stdscr, min(h - 2, y + 1), 4, 'y to go ahead, anything else to leave '
-        'it alone', curses.color_pair(5) | curses.A_BOLD)
+    put(stdscr, min(h - 2, y + 1), 4, 'Confirm? [y/N]',
+        curses.color_pair(5) | curses.A_BOLD)
     stdscr.refresh()
     stdscr.nodelay(False)
     ch = stdscr.getch()
@@ -2119,8 +2091,8 @@ def adjusting(mx, strip, key):
 def knob_refusal(mx, strip):
     """Reason why this strip's fader cannot be moved, or None."""
     if BUSES[mx.bus].knob_owned(strip):
-        return ('%s on %s is the MIX crossfader - use , . / to move it'
-                % (strip.label, BUSES[mx.bus].label))
+        return '%s on %s uses MIX knob (, . /)' % (
+            strip.label, BUSES[mx.bus].label)
     return None
 
 
@@ -2365,9 +2337,7 @@ def handle(stdscr, mx, key):
                           if (mx.linked() and strip.is_input) else strip.label)
             pick_value(stdscr, mx, mx.spec('InputFX%sType' % slot),
                        linked_channels(mx, strip, 'fx' + slot),
-                       '%s - FX SLOT %s' % (pick_label, slot),
-                       'loading a slot reloads that unit from the stored '
-                       'scene - set the slot first, then dial it in')
+                       '%s - FX SLOT %s' % (pick_label, slot))
     elif key in (ord('F'), ord('V')):
         if input_only(mx, strip):
             slot = '1' if key == ord('F') else '2'

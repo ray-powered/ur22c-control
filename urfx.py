@@ -211,7 +211,7 @@ def footer(app):
     elif app.held is not None and app.held['name'] == name:
         pend = app.held['value']
         punit = '  = ' + sc.text(pend) if (sc.calibrated or pend in sc.words) else ''
-        head = ('HELD  %s  %s -> %d%s   arrows write, esc puts it back'
+        head = ('HELD  %s  %s -> %d%s   arrows adjust, enter keep, esc cancel'
                 % (name, '?' if shown is None else str(shown), pend, punit))
     else:
         guard = app.slot_guard(spec) or app.oneknob_guard(spec, 1)
@@ -249,8 +249,7 @@ def draw(stdscr, app, flush=True):
                + ', '.join(dropped))
         attr = C(5)
     elif app.held is not None:
-        msg = ('holding %s - arrows write as they turn, esc puts it back'
-               % app.held['name'])
+        msg = 'arrows adjust  H/L x10  = exact  enter keep  esc cancel'
         attr = C(5) | curses.A_BOLD
     else:
         msg = ('arrows move  enter pick up  u/U undo  [ ] input  tab/m menu  '
@@ -358,19 +357,17 @@ def preset_banks(app, inp):
         out.append(urpanel.menu_item(
             'device-current', 'Current device preset · %s  %s' % (code, name),
             active=True, current=True, disabled=True,
-            note='Custom preset currently on the device (read-only).'))
+            note='On device (read-only)'))
     if user_presets:
         out.append(urpanel.menu_item(
             'User', 'User (%d)' % len(user_presets),
             child=lambda: preset_user_level(app, inp),
-            active=user_match, current=user_match,
-            note='Custom presets created in Sweet Spot Preset Editor.'))
+            active=user_match, current=user_match))
     for bank, first, last in SWEET_BANKS:
         active = bank == current_bank
         out.append(urpanel.menu_item(
             bank, bank, child=lambda a=first, b=last:
-            preset_level(app, inp, a, b), active=active, current=active,
-            note='Select a factory preset bank.'))
+            preset_level(app, inp, a, b), active=active, current=active))
     return out
 
 
@@ -381,8 +378,7 @@ def factory_seed_level(app, inp, first, last):
         code, name = urbulk.presets()[idx]
         out.append(urpanel.menu_item(
             code, '%s  %s' % (code, name),
-            payload=('new-preset-factory', inp, code),
-            note='Create a new editable user preset copied from %s.' % name))
+            payload=('new-preset-factory', inp, code)))
     return out
 
 
@@ -390,8 +386,7 @@ def factory_seed_banks(app, inp):
     """Factory Sweet Spot banks as templates for + New preset."""
     return [urpanel.menu_item(
         bank, bank,
-        child=lambda a=first, b=last: factory_seed_level(app, inp, a, b),
-        note='Choose a factory preset to clone into a new preset.')
+        child=lambda a=first, b=last: factory_seed_level(app, inp, a, b))
         for bank, first, last in SWEET_BANKS]
 
 
@@ -402,16 +397,13 @@ def new_preset_source_level(app, inp):
         urpanel.menu_item(
             'new-from-current', 'Copy from current device (%s %s)'
             % (code or '----', name or '?'),
-            payload=('new-preset-current', inp),
-            note='Import the 9 snapshots currently stored on %s.' % app.inputs[inp]),
+            payload=('new-preset-current', inp)),
         urpanel.menu_item(
             'new-from-factory', 'From factory preset',
-            child=lambda: factory_seed_banks(app, inp),
-            note='Start by cloning one of the 34 factory Sweet Spot presets.'),
+            child=lambda: factory_seed_banks(app, inp)),
         urpanel.menu_item(
             'new-blank', 'Blank (flat default)',
-            payload=('new-preset-blank', inp),
-            note='Start with flat neutral defaults across all 9 snapshots.'),
+            payload=('new-preset-blank', inp)),
     ]
 
 
@@ -429,19 +421,14 @@ def manage_user_presets_level(app, inp):
             child=lambda c=code, n=pname: [
                 urpanel.menu_item(
                     'edit', 'Edit snapshots on %s' % app.inputs[inp],
-                    payload=('edit-user-preset', inp, c),
-                    note='Load %s onto %s and open the 9-snapshot visual curve editor.'
-                    % (n, app.inputs[inp])),
+                    payload=('edit-user-preset', inp, c)),
                 urpanel.menu_item(
                     'rename', 'Rename "%s"' % n,
-                    payload=('rename-user-preset', c),
-                    note='Rename this saved user preset.'),
+                    payload=('rename-user-preset', c)),
                 urpanel.menu_item(
                     'delete', 'Delete "%s"' % n,
-                    payload=('delete-user-preset', c),
-                    note='Remove this saved user preset from disk.'),
-            ],
-            note='Manage or open this user preset in the curve editor.'))
+                    payload=('delete-user-preset', c)),
+            ]))
     return out
 
 
@@ -452,20 +439,17 @@ def preset_editor_channel_level(app, inp):
         urpanel.menu_item(
             'new-preset', '+ New preset',
             child=lambda: new_preset_source_level(app, inp),
-            note='Create a new preset first, then edit its 9 snapshots on %s '
-                 '(writes live to hardware).' % app.inputs[inp]),
+            note='Writes live to hardware on %s.' % app.inputs[inp]),
         urpanel.menu_item(
             'edit-current', 'Edit current · %s %s' % (code or '----', name or '?'),
             payload=('open-snapshot', inp, 0),
-            note='Open the 9-snapshot curve editor on %s (writes live to hardware).'
-            % app.inputs[inp]),
+            note='Writes live to hardware on %s.' % app.inputs[inp]),
     ]
     user_presets = getattr(app, 'user_presets', ())
     if user_presets:
         out.append(urpanel.menu_item(
             'user-presets', 'User presets (%d)' % len(user_presets),
-            child=lambda: manage_user_presets_level(app, inp),
-            note='Load, edit, rename, or delete saved user presets.'))
+            child=lambda: manage_user_presets_level(app, inp)))
     return out
 
 
@@ -487,9 +471,7 @@ def preset_editor_root(app):
             ('editor-ch', inp),
             '%s · %s %s' % (app.inputs[inp], code or '----', name or '?'),
             child=lambda i=inp: preset_editor_channel_level(app, i),
-            active=True, current=(inp == app.input_idx),
-            note='Multiple inputs have Ch.Strip loaded. Pick which channel to '
-                 'audition and edit live on hardware.'))
+            active=True, current=(inp == app.input_idx)))
     return out
 
 
@@ -515,8 +497,7 @@ def unit_page_item(app, inp, name, loaded=False):
     child = (lambda: chstrip_level(app, inp)) if name == 'chstrip' else None
     payload = None if child is not None else ('open-unit', inp, name)
     return urpanel.menu_item(name, label, payload=payload, child=child,
-                             active=loaded, current=current,
-                             note='Open effect parameters (change slot assignment in urmixer).')
+                             active=loaded, current=current)
 
 
 def input_level(app, inp):
@@ -526,12 +507,11 @@ def input_level(app, inp):
         short_slot = slot_name.replace('Input FX ', '').title()
         if text == '?':
             rows.append(urpanel.menu_item(
-                slot_name, '%s · unread' % short_slot, disabled=True,
-                note='Slot state has not been read from the device.'))
+                slot_name, '%s · unread' % short_slot, disabled=True))
         elif unit is None:
             rows.append(urpanel.menu_item(
                 slot_name, '%s · No Effect' % short_slot, disabled=True,
-                note='Slot is empty. Assign an effect in urmixer.'))
+                note='Assign in urmixer'))
         else:
             current = app.input_idx == inp and app.unit_name == unit
             child = (lambda u=unit: chstrip_level(app, inp)) \
@@ -539,13 +519,11 @@ def input_level(app, inp):
             payload = None if child else ('open-unit', inp, unit)
             rows.append(urpanel.menu_item(
                 slot_name, '%s · %s' % (short_slot, unit_label(unit)),
-                payload=payload, child=child, active=True, current=current,
-                note='Open parameters for the effect in this slot.'))
+                payload=payload, child=child, active=True, current=current))
     pages = [unit_page_item(app, inp, name, name in loaded)
              for name in FX_UNITS.get(app.model, ()) if name in app.units]
     rows.append(urpanel.menu_item(
-        'all-input-fx', 'All input FX settings', child=pages,
-        note='Browse all input effects (including unloaded units).'))
+        'all-input-fx', 'All input FX settings', child=pages))
     return rows
 
 
@@ -566,8 +544,7 @@ def revx_level(app):
             label += ' · not active'
         out.append(urpanel.menu_item(
             name, label, payload=('open-unit', app.input_idx, name),
-            active=active, current=current,
-            note='Open REV-X algorithm parameters (change active type in urmixer).'))
+            active=active, current=current))
     return out
 
 
@@ -584,8 +561,7 @@ def other_level(app):
         'preset-editor', 'Sweet Spot Preset Editor',
         child=lambda: preset_editor_root(app),
         current=app.unit_name == 'morphing',
-        note='Create and visually edit 9-snapshot Sweet Spot presets '
-             '(requires Ch.Strip on an input; edits write live to hardware).'))
+        note='Requires Ch.Strip on an input; writes live to hardware.'))
     return out
 
 
@@ -617,8 +593,7 @@ def navigation_level(app):
         'other', 'Other pages', child=lambda: other_level(app),
         current=not inp_branch and not rev_current and not streaming_current))
     rows.append(urpanel.menu_item(
-        'settings', 'Settings', payload=('open-settings',),
-        note='Configure local urfx preferences (Pitch Fix cache and restore prompt).'))
+        'settings', 'Settings', payload=('open-settings',)))
     return rows
 
 
@@ -707,7 +682,7 @@ def dispatch_menu(stdscr, app, action):
         entry = app.user_preset(code)
         if entry is None:
             return
-        app.ask('press y to delete user preset %s %s, anything else cancels'
+        app.ask('Delete preset %s %s? [y/N]'
                 % (code, entry['name']),
                 lambda c=code, n=entry['name']: (
                     app.delete_user_preset(c),
@@ -719,16 +694,13 @@ def settings_rows(app):
     enabled = bool(app.settings.get('pitchfix_cache'))
     prompt_mode = app.settings.get('pitchfix_prompt', 'ask')
     summary = (app.pitchfix_cache_summary(limit=3)
-               if app.pitchfix_cache else 'nothing cached yet')
-    cache_note = ('Cache edited Pitch Fix parameters locally and restore them '
-                  'after effect switches or USB replug (%s).' % summary)
+               if app.pitchfix_cache else 'empty')
     rows = [
         {
             'key': 'pitchfix_cache',
             'label': 'Pitch Fix cache',
             'value': 'on' if enabled else 'off',
-            'host': True,
-            'note': cache_note,
+            'note': 'Save Pitch Fix edits locally (%s)' % summary,
         },
     ]
     if enabled:
@@ -737,9 +709,7 @@ def settings_rows(app):
             'label': 'Restore prompt',
             'value': ('ask before restoring'
                       if prompt_mode == 'ask' else 'always restore'),
-            'host': True,
-            'note': ('When cached values exist and the device is at firmware '
-                     'defaults, ask y/n or restore silently.'),
+            'note': 'Ask y/n or restore silently when hardware resets to defaults',
         })
     return rows
 
@@ -773,15 +743,11 @@ def open_settings(stdscr, app, row=0):
         put(stdscr, 0, 2, ' SETTINGS ', curses.A_REVERSE | curses.A_BOLD)
         put(stdscr, 0, 15, '%s   %s' % (app.model.upper(), app.backend.kind),
             curses.color_pair(2))
-        put(stdscr, 0, 40, ('a * marks a row stored on this machine, not '
-                            'the device')[:max(0, w - 42)], curses.A_DIM)
         for i, r in enumerate(rows):
             y = 2 + i * 3
             sel = i == row
             put(stdscr, y, 4, r['label'].ljust(16),
                 curses.A_BOLD | (curses.A_REVERSE if sel else 0))
-            if r.get('host'):
-                put(stdscr, y, 21, '*', curses.color_pair(5) | curses.A_BOLD)
             put(stdscr, y, 22, str(r['value'])[:max(0, w - 24)],
                 curses.color_pair(4) | (curses.A_BOLD if sel else 0))
             put(stdscr, y + 1, 22, textwrap.shorten(r['note'], max(20, w - 26)),
@@ -794,8 +760,7 @@ def open_settings(stdscr, app, row=0):
                     put(stdscr, y_foot + i, 4, line,
                         curses.color_pair(5) | curses.A_BOLD)
             y_foot += 2
-        foot = ('arrows move   left/right or enter changes the row   '
-                'q or esc goes back      * = this machine, not the device')
+        foot = 'arrows move   enter/h/l toggle   q/esc back'
         put(stdscr, min(h - 1, y_foot), 4, foot[:max(1, w - 5)],
             curses.color_pair(5))
         stdscr.refresh()
@@ -885,7 +850,6 @@ def open_navigation(stdscr, app):
     app.sweet_read()
     action = urpanel.choose_menu(
         stdscr, 'FX MENU', navigation_level(app),
-        note='Current first, then other device-active choices. Browsing never writes.',
         redraw=lambda: draw(stdscr, app, flush=False))
     dispatch_menu(stdscr, app, action)
     if app.unit_name == 'pitchfix' or app.pitchfix_inputs():
@@ -948,8 +912,7 @@ def on_mouse(stdscr, app, y, x, state):
         if app.held['name'] == name:
             app.release(send=True)
         else:
-            app.say('let go with enter, or put it back with esc, before '
-                    'moving on')
+            app.say('Release control first (enter/esc)')
         return
     if isinstance(name, tuple) and name[0] == 'snap':
         app.open_context('morphing', app.input_idx, name[1])
@@ -989,10 +952,8 @@ def run(stdscr, app):
         app.refresh(note=False)
         app.settle_cursor()
         app.mark_opened()
-        app.say('%s: %d units, backend %s - enter picks a knob up, arrows write'
-                % (app.model, len(app.unit_names), app.backend.kind), 6)
     else:
-        app.say('No card connected - controls locked (waiting for device)', 6)
+        app.say('No card connected - controls locked', 6)
 
     last_probe = 0.0
     try:
@@ -1059,7 +1020,7 @@ def run(stdscr, app):
                     continue
                 if app.pending is not None or app.confirm is not None:
                     app.pending = app.confirm = None
-                    app.say('cancelled, nothing sent')
+                    app.say('Cancelled')
                     continue
                 on_mouse(stdscr, app, cy, cx, state)
                 continue
@@ -1074,9 +1035,9 @@ def run(stdscr, app):
                         if app.status == before:
                             app.say('sent %s -> %d' % (app.name_of(spec), value))
                     else:
-                        app.say('confirmation timed out, nothing sent')
+                        app.say('Timed out')
                     continue
-                app.say('cancelled, nothing sent')
+                app.say('Cancelled')
             elif app.confirm is not None:
                 question, callback, deadline = app.confirm
                 app.confirm = None
@@ -1084,9 +1045,9 @@ def run(stdscr, app):
                     if time.time() < deadline:
                         callback()
                     else:
-                        app.say('confirmation timed out, nothing sent')
+                        app.say('Timed out')
                     continue
-                app.say('cancelled, nothing sent')
+                app.say('Cancelled')
 
             held = app.held is not None
 
@@ -1152,8 +1113,7 @@ def run(stdscr, app):
                         _create_preset_flow(stdscr, app, inp, body)
             elif ch in (ord('\t'), curses.KEY_BTAB, ord('m')):
                 if held:
-                    app.say('let go with enter, or put it back with esc, before '
-                            'opening the FX menu')
+                    app.say('Release control first (enter/esc)')
                 else:
                     open_navigation(stdscr, app)
             elif ch == ord('v'):

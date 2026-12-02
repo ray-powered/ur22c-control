@@ -70,7 +70,7 @@ DERIVED = {
 # Hardware-only switches that report status but cannot be modified over SysEx.
 HARDWARE = {
     'ur22c': {
-        40: 'front-panel +48V switch, not a parameter - flip the switch on hardware',
+        40: 'Hardware switch (+48V)',
     },
 }
 
@@ -98,7 +98,7 @@ GATED = {
         'says': 'Scale = Custom',
         'why': 'derived from Key/Scale; editing a note switches Scale to Custom',
         'refuse': False,
-        'regate': 'scale/key changed - the note set was re-read from the device',
+        'regate': 'Note set refreshed',
     },
     'comp': {
         'ids': frozenset((313,)),            # Gain
@@ -106,7 +106,7 @@ GATED = {
         'live': (0,),                        # 0:off
         'says': 'AUTO MAKEUP off',
         'why': 'controlled automatically while AUTO MAKEUP is on',
-        'regate': 'auto makeup changed - GAIN re-read from device',
+        'regate': 'GAIN refreshed',
     },
     'mbcomp': {
         'ids': frozenset((328, 329, 330,     # Low  Threshold/Ratio/Gain
@@ -118,8 +118,7 @@ GATED = {
         'why': ('1-Knob drives THRESHOLD, RATIO and GAIN across all three '
                 'bands; moving AMOUNT overwrites per-band edits'),
         'refuse': False,
-        'regate': ('1-Knob changed - band values re-read; enabling 1-Knob '
-                   'discards per-band edits'),
+        'regate': 'Band values refreshed',
     },
 }
 
@@ -333,10 +332,9 @@ def streaming_menu_item(app, route):
         label += ' · bypassed'
     unit, channel = streaming_unit(app, route)
     disabled = unit is None or unit not in app.units or channel is None
-    note = 'Open STREAMING effect parameters.'
+    note = None
     if unit is not None and unit in app.units and channel is None:
-        note = ('Slot instance id has not been read from the device '
-                '(empty while no effect is loaded).')
+        note = 'Slot instance id unread (empty while unloaded).'
     payload = None if disabled else ('open-streaming-unit', unit, channel)
     return urpanel.menu_item(
         (route['type'], route['selector_channel']), label, payload=payload,
@@ -869,7 +867,7 @@ class App:
             else:
                 self.backend.write(gate_pid, self.channel, 0)
                 self.cache[(self.channel, gate_pid)] = 0
-            self.say('note edited - Scale switched to Custom')
+            self.say('Scale switched to Custom')
             return
         triggers = rule.get('gates', (rule['gate'],))
         if pid not in triggers:
@@ -881,9 +879,7 @@ class App:
             self.cache.pop((self.channel, gated_pid), None)
         rows = [(n, sp) for n, sp in self.rows if sp[P_NUM] in rule['ids']]
         self.refresh(rows=rows, note=False)
-        self.say(rule.get(
-            'regate', 'scale changed - the note set was re-read from the '
-                      'device'))
+        self.say(rule.get('regate', 'Note set refreshed'))
 
     def derived(self, spec):
         """Return (value, source_param) if derived from another parameter, else (None, None)."""
@@ -987,8 +983,6 @@ class App:
         if val is None:
             val = spec[P_DEF] if spec[P_DEF] is not None else spec[P_MIN]
         self.held = {'name': name, 'spec': spec, 'value': val, 'was': val}
-        self.say('holding %s - arrows write as they turn, esc puts it back'
-                 % name, 6.0)
 
     def turn(self, delta):
         """Adjust held control by delta and write immediately."""
@@ -1018,23 +1012,20 @@ class App:
         held, self.held = self.held, None
         if not send and held['value'] != held['was']:
             self.write(held['spec'], held['was'])
-            self.say('let go of %s - put back to %s' % (held['name'], held['was']))
+            self.say('%s restored to %s' % (held['name'], held['was']))
             return
         if held['value'] == held['was']:
-            self.say('let go of %s' % held['name'])
             return
-        self.say('%s left at %d' % (held['name'], held['value']))
+        self.say('%s = %d' % (held['name'], held['value']))
 
     def refuses(self, spec):
         """Return refusal reason if spec cannot be edited, else None."""
         if spec[P_NUM] == SWEET_ID:
             return (None if self.backend.kind == 'device' else
-                    'offline can browse the captured preset banks, but cannot '
-                    'load one without the device')
+                    'Unavailable in offline mode')
         _, src = self.derived(spec)
         if src is not None:
-            return ('drawn from id %d, not a control - adjust that instead'
-                    % src)
+            return 'Derived from id %d (read-only)' % src
         why = HARDWARE.get(self.model, {}).get(spec[P_NUM])
         if why is not None:
             return why
@@ -1043,8 +1034,8 @@ class App:
             rule = GATED.get(self.unit_name) or {}
             if not rule.get('refuse', True):
                 return None
-            return ('only a control while %s - %s'
-                    % (shut[0], GATED[self.unit_name]['why']))
+            return 'Locked unless %s (%s)' % (
+                shut[0], GATED[self.unit_name]['why'])
         return None
 
     # ---- device I/O & Sweet Spot Data ----------------------------------
@@ -1081,7 +1072,7 @@ class App:
     def write(self, spec, value, confirmed=False):
         """Write parameter value, enforcing refusal, slot, and 1-Knob confirmation guards."""
         if spec[P_NUM] == SWEET_ID:
-            self.say('press enter on SWEET SPOT DATA to pick a preset')
+            self.say('Press enter to pick a preset')
             return
         why = self.refuses(spec)
         if why is not None:
@@ -1428,8 +1419,7 @@ class App:
         if not moved:
             self.say('nothing has moved since this unit was opened')
             return
-        self.ask('press y to put %d value(s) back to what %s read when it was '
-                 'opened (%s), anything else cancels'
+        self.ask('Revert %d change(s) on %s (%s)? [y/N]'
                  % (len(moved), self.unit_name, ', '.join(moved[:4]) +
                     ('...' if len(moved) > 4 else '')),
                  self._do_revert_unit)
@@ -1595,8 +1585,7 @@ class App:
 
     def open_snapshot(self, delta):
         if not self.morphing():
-            self.say("snapshots are the morphing block's own axis - "
-                     '%s has one set of values per input' % self.unit_name)
+            self.say('Snapshots apply to Morphing only')
             return
         self.open_context('morphing', self.input_idx,
                           (self.snap_idx + delta) % SNAPSHOTS)
@@ -1610,10 +1599,8 @@ class App:
         if slot is None or not self.fx_written:
             return None
         units = ', '.join(sorted(self.fx_written))
-        return ('discards what you wrote to ' + units,
-                'Changing %s reloads FX parameters from the stored scene and '
-                'discards unsaved changes to %s.'
-                % (slot, units))
+        return ('discards %s edits' % units,
+                'Changing %s discards unsaved %s edits.' % (slot, units))
 
     def forget_fx(self):
         """Invalidate cached FX parameter values after a slot change."""
@@ -1628,11 +1615,9 @@ class App:
         self.fx_written.clear()
         if self.unit_name in names:
             self.refresh(note=False)
-            self.say('slot changed - FX parameters reloaded from the scene, '
-                     'this unit re-read')
+            self.say('FX slot changed; parameters reloaded')
         else:
-            self.say('slot changed - FX parameters reloaded from the scene, '
-                     'cached values dropped')
+            self.say('FX slot changed; cache cleared')
 
     def settle_recompute(self):
         """Re-read the active unit after a recomputing control settles."""
