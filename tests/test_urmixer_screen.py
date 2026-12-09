@@ -933,13 +933,13 @@ def test_the_strips_are_live_again_on_the_vendor_configuration():
 
 
 def test_the_settings_screen_separates_the_device_from_the_machine():
-    '''Three rows: one parameter, and two things about this host.
+    '''Two rows: one device parameter, and one host setting.
 
     It lived on urfx for a while and none of it was FX: the high-pass
     cutoff is a mixer parameter that came off this very grid, and the USB
-    configuration and the pipewire split are this machine rather than the
-    device.  It is here now, and `P` - which used to say the control had
-    moved to another program - opens this screen on that row.
+    configuration is this machine rather than the device.  It is here
+    now, and `P` - which used to say the control had moved to another
+    program - opens this screen on that row.
 
     The high-pass frequency came here from urmixer's grid, where it was one
     cell per input for a control that is one setting for the whole box.  The
@@ -947,12 +947,12 @@ def test_the_settings_screen_separates_the_device_from_the_machine():
     the on/off in the Channel Area and says of the frequency "to select the
     cutoff frequency of the high pass filter, use the Setup Window".
 
-    The other two rows are not the device.  One is the USB configuration the
-    card is on, the other is what pipewire does with the two jacks, and both
-    are true and changeable whatever the MIDI backend is doing - which is
-    why they are marked, and why --offline does not disable them.  Refusing
-    them offline would be worse than the confusion it avoids: being on the
-    wrong USB configuration is one of the reasons a session is offline.
+    The second row is not the device: it is the USB configuration the card
+    is on, which is true and changeable whatever the MIDI backend is doing -
+    which is why it is marked, and why --offline does not disable it.
+    Refusing it offline would be worse than the confusion it avoids: being
+    on the wrong USB configuration is one of the reasons a session is
+    offline.
     '''
     import urmixer
     cfg = urmixer.card_configuration() or 2
@@ -962,9 +962,11 @@ def test_the_settings_screen_separates_the_device_from_the_machine():
         text = '\n'.join(m.lines())
         check('S opens the settings screen', 'SETTINGS' in m.lines()[0],
               m.lines()[0])
-        for label in ('HPF frequency', 'Card mode', 'PipeWire split', 'Input jacks'):
+        for label in ('HPF frequency', 'Card mode'):
             check('it has a %s row' % label, label in text, '')
-        check('the host rows are marked and the mark is explained',
+        check('removed PipeWire settings rows are absent',
+              'PipeWire split' not in text and 'Input jacks' not in text, text)
+        check('the host row is marked and the mark is explained',
               '*' in text and '* = local' in text, '')
 
         # The frequency is a device parameter and moves with the arrows.
@@ -1061,86 +1063,9 @@ def test_the_hpf_frequency_still_writes_both_inputs():
           app.backend.wrote == [], repr(app.backend.wrote))
 
 
-def test_the_jack_switch_asks_first_and_calls_once():
-    """Both questions, then one call - not one call between two questions.
-
-    input-mode.sh short-circuits when asked for the mode already installed:
-    it prints "jacks: stereo (unchanged)" and exits 0 *before* it reaches
-    the restart.  So setting the file in one call and asking for --now in a
-    second meant the restart never ran, and the file said one thing while
-    the graph kept doing the other - silently, because both calls returned
-    0.  Found by pressing the button on real hardware, not by reading it.
-    """
-    import urmixer, urproto, urengine
-    asked = []
-    calls = []
-
-    def fake_ask(stdscr, question, lines):
-        asked.append(question)
-        return True
-
-    def fake_outside(stdscr, argv, prompt):
-        calls.append(list(argv))
-        return 0
-
-    def fake_run(argv, **kw):
-        calls.append(list(argv))
-
-        class R:
-            returncode = 0
-            stdout = stderr = ''
-        return R()
-
-    saved = (urmixer.ask, urmixer.run_outside_curses, urmixer.subprocess.run,
-             urmixer.jack_mode)
-    urmixer.ask, urmixer.run_outside_curses = fake_ask, fake_outside
-    urmixer.subprocess.run = fake_run
-    urmixer.jack_mode = lambda: 'stereo'
-    try:
-        class Mx:
-            model = 'ur22c'
-            unit = urproto.UR22C_Params_Mixer
-
-            def say(self, text, seconds=4.0):
-                pass
-
-        row = {'key': 'jacks', 'raw': 'stereo'}
-        urmixer.settings_act(None, Mx(), row, 1)
-    finally:
-        (urmixer.ask, urmixer.run_outside_curses, urmixer.subprocess.run,
-         urmixer.jack_mode) = saved
-
-    check('it asks about the file and about the restart, in that order',
-          len(asked) == 2 and 'on disk' in asked[0]
-          and 'Restart' in asked[1], repr(asked))
-    check('and then runs input-mode.sh exactly once',
-          len(calls) == 1, repr(calls))
-    check('with the mode and --now together, so the restart is reached',
-          calls and calls[0][-2:] == ['mono', '--now'], repr(calls))
-
-
-def test_the_card_switch_is_decoupled_from_pipewire_split():
-    """Card mode (USB config) and PipeWire split are decoupled.
-
-    Switching USB configuration only switches the hardware via sudo
-    and leaves PipeWire configuration files alone. PipeWire split
-    independently manages enabling/disabling the split .conf files
-    and restarting WirePlumber.
-    """
-    import urmixer, urproto, urengine
-    import tempfile
-    tmp = tempfile.mkdtemp()
-    pw, wp = os.path.join(tmp, 'pw'), os.path.join(tmp, 'wp')
-    os.makedirs(pw); os.makedirs(wp)
-    live = [os.path.join(wp, '51-ur22c-split.conf'),
-            os.path.join(wp, '52-ur22c-inputs-stereo.conf')]
-    raw_conf = os.path.join(wp, '51-ur22c-raw.conf')
-    for f in live + [raw_conf]:
-        open(f, 'w').write('x\n')
-    legacy_bak = os.path.join(pw, '51-ur22c-split.conf.bak')
-    open(legacy_bak, 'w').write('x\n')
-    open(os.path.join(pw, '99-ur22c-stereo.conf'), 'w').write('x\n')
-
+def test_card_mode_switch_runs_vendor_config_sh():
+    """Card mode confirms first, invokes vendor-config.sh via sudo, and reports new mode."""
+    import urmixer, urproto
     calls, said, cfg = [], [], {'now': 2}
 
     class Mx:
@@ -1150,52 +1075,25 @@ def test_the_card_switch_is_decoupled_from_pipewire_split():
         def say(self, text, seconds=4.0):
             said.append(text)
 
-    saved = (urmixer.PW_CONF_D, urmixer.WP_CONF_D, urmixer.ask,
-             urmixer.run_outside_curses, urmixer.restart_pipewire,
-             urmixer.card_configuration, urmixer.os.path.exists)
-    urmixer.PW_CONF_D, urmixer.WP_CONF_D = pw, wp
+    saved = (urmixer.ask, urmixer.run_outside_curses, urmixer.card_configuration)
     urmixer.ask = lambda *a: True
-    urmixer.restart_pipewire = lambda: calls.append('restart') or True
-    urmixer.card_configuration = lambda: cfg['now']
+    urmixer.card_configuration = lambda *a: cfg['now']
+
+    def ok_switch(stdscr, argv, prompt):
+        calls.append(list(argv))
+        cfg['now'] = 1
+        return 0
+
+    urmixer.run_outside_curses = ok_switch
     try:
-        # --- Card switch: changes configuration without touching pipewire files ---
-        def ok_switch(stdscr, argv, prompt):
-            calls.append('sudo')
-            cfg['now'] = 1
-            return 0
-        urmixer.run_outside_curses = ok_switch
         urmixer.settings_act(None, Mx(), {'key': 'card', 'raw': 2}, 1)
-        check('card switch runs sudo', calls == ['sudo'], repr(calls))
-        check('card switch leaves pipewire files untouched',
-              all(os.path.exists(f) and not os.path.exists(f + '.bak') for f in live),
-              repr(sorted(os.listdir(wp))))
-
-        # --- Split switch: disables pipewire files and restarts pipewire ---
-        calls.clear(); said.clear()
-        urmixer.settings_act(None, Mx(), {'key': 'split', 'raw': 'enabled'}, 1)
-        check('split disable renames config files to .bak',
-              all(os.path.exists(f + '.bak') and not os.path.exists(f) for f in live),
-              repr(sorted(os.listdir(wp))))
-        check('split disable keeps 51-ur22c-raw.conf live for raw multichannel',
-              os.path.exists(raw_conf), repr(sorted(os.listdir(wp))))
-        check('split disable cleans up legacy pipewire.conf.d .bak files',
-              not os.path.exists(legacy_bak) and not os.path.exists(legacy_bak[:-4]),
-              repr(sorted(os.listdir(pw))))
-        check('split disable restarts pipewire', calls == ['restart'], repr(calls))
-
-        # --- Split switch: enables pipewire files back and restarts pipewire ---
-        calls.clear(); said.clear()
-        urmixer.settings_act(None, Mx(), {'key': 'split', 'raw': 'disabled'}, 1)
-        check('split enable restores config files from .bak',
-              all(os.path.exists(f) and not os.path.exists(f + '.bak') for f in live),
-              repr(sorted(os.listdir(wp))))
-        check('split enable restarts pipewire', calls == ['restart'], repr(calls))
+        check('card switch invokes sudo vendor-config.sh off',
+              calls == [['sudo', urmixer.VENDOR_CFG_SH, 'off']], repr(calls))
+        check('card switch reports compatibility mode when card_configuration reads 1',
+              any('compatibility mode: configuration 1' in s for s in said),
+              repr(said))
     finally:
-        (urmixer.PW_CONF_D, urmixer.WP_CONF_D, urmixer.ask, urmixer.run_outside_curses,
-         urmixer.restart_pipewire, urmixer.card_configuration,
-         urmixer.os.path.exists) = saved
-        import shutil
-        shutil.rmtree(tmp, ignore_errors=True)
+        (urmixer.ask, urmixer.run_outside_curses, urmixer.card_configuration) = saved
 
 
 def test_nothing_the_footer_says_gets_cut_off():
@@ -1575,8 +1473,7 @@ if __name__ == '__main__':
     test_music_and_voice_go_grey_in_compatibility_mode()
     test_the_settings_screen_separates_the_device_from_the_machine()
     test_the_hpf_frequency_still_writes_both_inputs()
-    test_the_jack_switch_asks_first_and_calls_once()
-    test_the_card_switch_is_decoupled_from_pipewire_split()
+    test_card_mode_switch_runs_vendor_config_sh()
     test_nothing_the_footer_says_gets_cut_off()
     test_the_strips_are_live_again_on_the_vendor_configuration()
     print()

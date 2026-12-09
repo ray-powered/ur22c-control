@@ -1,8 +1,8 @@
 # ur22c-control
 
-Terminal mixer, DSP effect editor, and PipeWire multi-bus setup for the Steinberg UR22C on Linux.
+Terminal mixer and DSP effect editor for the Steinberg UR22C on Linux.
 
-Steinberg's `dspMixFx` application is Windows/macOS-only and does not run under Wine because it depends on proprietary Yamaha USB/MIDI driver extensions. `ur22c-control` talks directly to the UR22C's internal DSP over ALSA MIDI SysEx and includes PipeWire/udev configuration for 6-out / 8-in multi-bus routing (`DAW`, `Music`, `Voice`, and `Streaming` loopback).
+Steinberg's `dspMixFx` application is Windows/macOS-only and does not run under Wine because it depends on proprietary Yamaha USB/MIDI driver extensions. `ur22c-control` talks directly to the UR22C's internal DSP over ALSA MIDI SysEx and includes an optional `udev` helper for USB Configuration 2 (6-out / 8-in multi-bus routing via [`ur22c-ucm`](https://github.com/ray-powered/ur22c-ucm)).
 
 ![urmixer TUI](docs/urmixer.png)
 
@@ -10,14 +10,14 @@ Steinberg's `dspMixFx` application is Windows/macOS-only and does not run under 
 
 ## What's included
 
-- `urmixer.py`: Hardware mixing console for `MAIN` (monitor) and `STREAMING` (loopback) buses with 20 Hz peak meters, faders, pan, mute/solo, stereo link, +48V indicator, phase invert, Hi-Z / line pad, HPF, `FX REC`, FX slot assignment/bypass, and a Settings screen (`S`) for HPF cutoff, USB configuration switching, PipeWire split routing, and stereo/mono input jacks. Keyboard (`hjkl` / arrows) and mouse are both supported.
+- `urmixer.py`: Hardware mixing console for `MAIN` (monitor) and `STREAMING` (loopback) buses with 20 Hz peak meters, faders, pan, mute/solo, stereo link, +48V indicator, phase invert, Hi-Z / line pad, HPF, `FX REC`, FX slot assignment/bypass, and a Settings screen (`S`) for HPF cutoff and USB configuration switching. Keyboard (`hjkl` / arrows) and mouse are both supported.
 - `urfx.py`: DSP effect editor with parameter knobs and response curves for all 15 onboard units:
   - Input FX: `Ch.Strip`, `Clean`, `Crunch`, `Lead`, `Drive`, `Pitch Fix`
   - REV-X: `Hall`, `Room`, `Plate`, `Delay`
   - Streaming FX: `Gate`, `Comp`, `Ducker`, `M.B.Comp` (including 1-Knob mode)
   - Sweet Spot Data & Preset Editor: load the 34 factory Morphing presets over bulk SysEx, or open `Other pages -> Sweet Spot Preset Editor` to create custom presets and edit all 9 Morphing snapshots with live response curves and 9-point parameter trajectories (`~/.config/ur22c-control/sweetspot_presets.json`).
 - `urproto.py`: CLI and Python API for reading/writing UR22C SysEx parameters.
-- `pipewire/` & `udev/`: Multi-bus audio configuration exposing `UR22C Music`, `UR22C Voice`, and `UR22C DAW` outputs alongside `UR22C Streaming`, `UR22C Voice`, and `UR22C Input 1/2` inputs.
+- `udev/`: udev rule and `vendor-config.sh` helper for switching to USB Configuration 2 (6-out / 8-in).
 
 ## Quick Start
 
@@ -27,7 +27,7 @@ Steinberg's `dspMixFx` application is Windows/macOS-only and does not run under 
 paru -S ur22c-control    # or yay -S ur22c-control
 ```
 
-This installs `urmixer`, `urfx`, `urproto`, `ur22c-pipewire-install`, desktop entries, and the udev rule. Run directly:
+This installs `urmixer`, `urfx`, `urproto`, desktop entries, and the udev rule. Run directly:
 
 ```sh
 urmixer
@@ -66,10 +66,10 @@ To switch to USB Configuration 2 (6 playback / 8 capture channels):
      ```sh
      cd udev && sudo ./install.sh --now
      ```
-3. Install the PipeWire / WirePlumber multi-bus split as your regular user (see [`pipewire/README.md`](pipewire/README.md)):
+3. Install [`ur22c-ucm`](https://github.com/ray-powered/ur22c-ucm) for native ALSA UCM2 multi-bus routing (`HiFi` profile: `DAW`, `Music`, `Voice`, `Input 1 & 2`, `Input 1`, `Input 2`, `Streaming`; `Direct` profile: raw 6-out / 8-in PCM):
    ```sh
-   ur22c-pipewire-install --now       # AUR
-   cd pipewire && ./install.sh --now  # source
+   paru -S ur22c-ucm                 # AUR
+   sudo ./install.sh --now           # source (from ur22c-ucm repo)
    ```
 
 ## Project Layout
@@ -82,7 +82,6 @@ To switch to USB Configuration 2 (6 playback / 8 capture channels):
 | `urengine.py` | Shared state engine, device/offline backends, and write guards |
 | `urpanel.py` | Panel layout engine, widgets, and EQ/dynamics curve plots |
 | `urbulk.py` | `F_MorphingTable` bulk SysEx handler and user preset store |
-| `pipewire/` | PipeWire & WirePlumber configuration for 6-out / 8-in routing |
 | `udev/` | udev rule and `vendor-config.sh` helper for USB Configuration 2 |
 | `data/` | Offline hardware seed and parameter manifest |
 | `tests/` | PTY screen and protocol test suites |

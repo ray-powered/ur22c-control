@@ -3,7 +3,7 @@
 
 Provides real-time peak metering, fader and pan controls, mute/solo,
 bus routing (MAIN and STREAMING loopback), onboard DSP effect slot assignment,
-and host settings (HPF frequency, USB card configuration, PipeWire jack mode).
+and settings (HPF frequency, USB card configuration).
 """
 import argparse
 import curses
@@ -1589,7 +1589,7 @@ HELP = [
     ('FX 3 row', 'select STREAMING insert effect; space toggles bypass'),
     ('t  -  =', 'select REV-X type / adjust reverb time down / up'),
     ('o  O', 'toggle REV-X return bus / toggle monitor source bus'),
-    ('S', 'open settings (HPF frequency, USB card mode, PipeWire jacks)'),
+    ('S', 'open settings (HPF frequency, USB card mode)'),
     ('', ''),
     ('', 'Mouse:'),
     ('click', 'select strip, cell, or bus tab'),
@@ -1632,136 +1632,8 @@ def input_only(mx, strip):
 # ------------------------------------------------------------- settings
 
 HERE_DIR = os.path.dirname(os.path.abspath(__file__))
-INPUT_MODE_SH = os.path.join(HERE_DIR, 'pipewire', 'input-mode.sh')
 VENDOR_CFG_SH = os.path.join(HERE_DIR, 'udev', 'vendor-config.sh')
 from urengine import card_configuration          # noqa: E402
-VENDOR_MODE_FILE = '/etc/ur22c/vendor-mode'
-
-PINNED_TO_CONFIG_2 = (
-    os.path.expanduser('~/.config/wireplumber/wireplumber.conf.d/'
-                       '51-ur22c-split.conf'),
-)
-
-
-PW_CONF_D = os.path.expanduser('~/.config/pipewire/pipewire.conf.d')
-WP_CONF_D = os.path.expanduser('~/.config/wireplumber/wireplumber.conf.d')
-DISABLED_SUFFIX = '.bak'
-
-
-def cleanup_legacy_pw_confs():
-    """Remove obsolete static UR22C loopback configs from pipewire.conf.d."""
-    try:
-        names = os.listdir(PW_CONF_D)
-    except OSError:
-        return
-    for n in names:
-        if (n.startswith(('51-ur22c-split', '52-ur22c-inputs'))
-                and (n.endswith('.conf') or n.endswith(DISABLED_SUFFIX))):
-            try:
-                os.remove(os.path.join(PW_CONF_D, n))
-            except OSError:
-                pass
-
-
-def pinned_to_config_2():
-    """Installed WirePlumber configuration files for multi-bus split."""
-    found = [os.path.join(WP_CONF_D, '51-ur22c-split.conf')]
-    try:
-        found += [os.path.join(WP_CONF_D, n) for n in sorted(os.listdir(WP_CONF_D))
-                  if n.startswith('52-ur22c-inputs') and n.endswith('.conf')]
-    except OSError:
-        pass
-    return [f for f in found if os.path.exists(f)]
-
-
-def disabled_config_2_confs():
-    """The ones this screen has set aside, as (disabled path, live path)."""
-    out = []
-    try:
-        names = sorted(os.listdir(WP_CONF_D))
-    except OSError:
-        return out
-    for n in names:
-        if n.startswith(('51-ur22c', '52-ur22c')) and n.endswith(DISABLED_SUFFIX):
-            out.append((os.path.join(WP_CONF_D, n),
-                        os.path.join(WP_CONF_D, n[:-len(DISABLED_SUFFIX)])))
-    return out
-
-
-def split_status():
-    """'enabled', 'disabled', or 'not installed'."""
-    live = os.path.join(WP_CONF_D, '51-ur22c-split.conf')
-    bak = live + DISABLED_SUFFIX
-    if os.path.exists(live):
-        return 'enabled'
-    if os.path.exists(bak):
-        return 'disabled'
-    return 'not installed'
-
-
-def set_split_enabled(enable: bool):
-    """Enable or disable PipeWire multi-bus split configuration files."""
-    cleanup_legacy_pw_confs()
-    raw_live = os.path.join(WP_CONF_D, '51-ur22c-raw.conf')
-    raw_bak = raw_live + DISABLED_SUFFIX
-    if os.path.exists(raw_bak) and not os.path.exists(raw_live):
-        put_back([(raw_bak, raw_live)])
-    if enable:
-        put_back(disabled_config_2_confs())
-    else:
-        set_aside(pinned_to_config_2())
-
-
-def set_aside(paths):
-    """Rename each live config file to .bak and return (bak, live) pairs."""
-    moved = []
-    for live in paths:
-        bak = live + DISABLED_SUFFIX
-        try:
-            os.replace(live, bak)
-        except OSError:
-            continue
-        moved.append((bak, live))
-    return moved
-
-
-def put_back(pairs):
-    """Undo set_aside.  Missing files are skipped, not an error."""
-    done = []
-    for bak, live in pairs:
-        if os.path.exists(bak) and not os.path.exists(live):
-            try:
-                os.rename(bak, live)
-            except OSError:
-                continue
-            done.append(live)
-    return done
-
-
-def restart_pipewire():
-    """Restart PipeWire and WirePlumber user services."""
-    try:
-        done = subprocess.run(
-            ['systemctl', '--user', 'restart', 'pipewire', 'wireplumber'],
-            capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    subprocess.run(['systemctl', '--user', 'restart', 'pipewire-pulse'],
-                   capture_output=True, timeout=30)
-    return done.returncode == 0
-
-
-def jack_mode():
-    """Return 'stereo', 'mono', 'both', 'none', or None if script is missing."""
-    if not os.path.exists(INPUT_MODE_SH):
-        return None
-    try:
-        out = subprocess.run(['sh', INPUT_MODE_SH], capture_output=True,
-                             text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    word = out.stdout.strip().split()
-    return word[-1] if word else None
 
 
 def run_outside_curses(stdscr, argv, prompt):
@@ -1800,21 +1672,6 @@ def settings_rows(mx):
     cfg_text = {1: 'compatibility  (2 playback / 4 capture)',
                 2: 'vendor  (6 playback / 8 capture)'}.get(
                     cfg, 'no UR22C on the USB bus')
-    split = split_status()
-    split_text = {'enabled': 'enabled  (Music, Voice, DAW split)',
-                  'disabled': 'disabled  (raw multichannel mode for DAW)',
-                  'not installed': 'not installed  (see pipewire/README.md)'}.get(
-                      split, str(split))
-    jacks = jack_mode()
-    if split == 'disabled':
-        jack_text = 'n/a (split disabled)'
-    else:
-        jack_text = {'stereo': 'one stereo source',
-                     'mono': 'two mono sources, one per jack',
-                     'both': 'BOTH files installed - pipewire is offering the '
-                             'jacks twice',
-                     'none': 'neither file installed',
-                     None: 'pipewire split not installed'}.get(jacks, str(jacks))
     return [
         {'key': 'hpf', 'label': 'HPF frequency', 'value': shown,
          'spec': spec, 'raw': value,
@@ -1822,12 +1679,6 @@ def settings_rows(mx):
         {'key': 'card', 'label': 'Card mode', 'value': cfg_text, 'raw': cfg,
          'host': True,
          'note': 'USB mode; re-enumerates device (requires sudo)'},
-        {'key': 'split', 'label': 'PipeWire split', 'value': split_text,
-         'raw': split, 'host': True,
-         'note': 'Virtual Music/Voice/DAW routing (desktop: on, DAW: off)'},
-        {'key': 'jacks', 'label': 'Input jacks', 'value': jack_text,
-         'raw': jacks, 'host': True,
-         'note': 'PipeWire Input 1/2 layout (applies after restart)'},
     ]
 
 
@@ -1980,78 +1831,6 @@ def settings_act(stdscr, mx, row, direction):
             return
         mx.say('vendor mode: configuration 2', 8)
         return
-
-    if row['key'] == 'split':
-        mode = row['raw']
-        if mode == 'not installed':
-            mx.say('PipeWire split is not installed - see pipewire/README.md')
-            return
-        want_enable = mode != 'enabled'
-        if not want_enable:
-            if not ask(stdscr, ' Disable PipeWire multi-bus split? ',
-                       ['1. Disable virtual loopback devices (Music, Voice, DAW, Streaming).',
-                        '2. The UR22C will appear as a raw ALSA multichannel audio device.',
-                        '   Recommended for DAWs (REAPER, Bitwig, Ardour).',
-                        '3. WirePlumber will restart (briefly interrupts active audio).']):
-                mx.say('left PipeWire split alone')
-                return
-            set_split_enabled(False)
-            restart_pipewire()
-            mx.say('PipeWire split disabled (raw multichannel mode)', 8)
-            return
-        else:
-            if not ask(stdscr, ' Enable PipeWire multi-bus split? ',
-                       ['1. Enable virtual loopback devices (Music, Voice, DAW, Streaming).',
-                        '   Splits multichannel streams for desktop and streaming apps.',
-                        '2. Requires UR22C to be in USB Configuration 2.',
-                        '3. WirePlumber will restart (briefly interrupts active audio).']):
-                mx.say('left PipeWire split alone')
-                return
-            set_split_enabled(True)
-            restart_pipewire()
-            mx.say('PipeWire split enabled', 8)
-            return
-
-    if row['key'] == 'jacks':
-        mode = row['raw']
-        if split_status() == 'disabled':
-            mx.say('PipeWire split is disabled; enable it first to configure input jacks')
-            return
-        if mode is None:
-            mx.say('the pipewire split is not installed - see '
-                    'pipewire/README.md')
-            return
-        want = 'mono' if mode == 'stereo' else 'stereo'
-        if not ask(stdscr, ' Set the jacks to %s on disk? ' % want,
-                   ['stereo: single stereo capture source for Input 1/2.',
-                    'mono: two separate mono capture sources (Input 1, Input 2).',
-                    'Changes take effect after PipeWire restarts.']):
-            mx.say('left the jacks alone')
-            return
-        now = ask(stdscr, ' Restart pipewire now? ',
-                  ['Restarting PipeWire applies the %s jack layout now and '
-                   'stops active audio streams.' % want,
-                   'Press any other key to apply it at next login instead.'])
-        argv = ['sh', INPUT_MODE_SH, want] + (['--now'] if now else [])
-        if now:
-            code = run_outside_curses(stdscr, argv,
-                                      'setting the jacks to %s and restarting '
-                                      'pipewire' % want)
-            mx.say('jacks now %s, pipewire %s'
-                    % (jack_mode(), 'restarted' if code == 0 else 'not'), 6)
-            return
-        try:
-            done = subprocess.run(argv, capture_output=True, text=True,
-                                  timeout=20)
-        except (OSError, subprocess.SubprocessError) as exc:
-            mx.say('input-mode.sh did not run: %s' % exc, 6)
-            return
-        if done.returncode != 0:
-            mx.say('input-mode.sh failed: %s'
-                    % (done.stderr.strip() or done.returncode), 6)
-            return
-        mx.say('jacks set to %s on disk; live at the next pipewire '
-                'restart or login' % want, 6)
 
 
 UP_KEYS = (curses.KEY_UP, ord('k'))
