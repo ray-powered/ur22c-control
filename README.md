@@ -92,6 +92,11 @@ To switch to USB Configuration 2 (6 playback / 8 capture channels):
 for t in tests/test_*.py; do python3 "$t" || break; done
 ```
 
+## Upstream Status
+
+- **Linux kernel**: `snd-usb-audio` quirks are queued in `sound.git` as [`42b56b71b92c`](https://git.kernel.org/pub/scm/linux/kernel/git/tiwai/sound.git/commit/?id=42b56b71b92c0483ef19d936880d2e9fac0be369) and [`b606b54b2752`](https://git.kernel.org/pub/scm/linux/kernel/git/tiwai/sound.git/commit/?id=b606b54b2752beb94a62902430287ec8dec4a048). Once your kernel includes them, `ur22c-dkms` is no longer needed.
+- **ALSA UCM2**: Merged in [`alsa-ucm-conf@3f2ef4b`](https://github.com/alsa-project/alsa-ucm-conf/commit/3f2ef4b1c1247c6dfa5fd6017754c5b67070ff8b). Once your distribution ships the next release, `ur22c-ucm` can be uninstalled.
+
 ## Disclaimer
 
 This is an unofficial, reverse-engineered tool not affiliated with or endorsed by Steinberg or Yamaha. It sends undocumented MIDI SysEx commands and bulk writes directly to the hardware. Use at your own risk: the author is not responsible for any damage, data loss, or malfunction caused to your hardware.
