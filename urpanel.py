@@ -9,6 +9,7 @@ import collections
 import curses
 import math
 import re
+import sys
 import textwrap
 
 
@@ -24,6 +25,55 @@ _NUM_RE = re.compile(r'^\s*([+-]?\d+(?:\.\d+)?)\s*(kHz|Hz|ms|s|dB|%)?\s*$')
 
 LIT, UNLIT, PIN = '●', '·', '◆'      # ● · ◆
 UPPER, LOWER, BOTH = '▀', '▄', '█'   # ▀ ▄ █
+
+
+MOUSE_LEFT_DOWN = (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED
+                   | curses.BUTTON1_DOUBLE_CLICKED)
+MOUSE_LEFT_UP = curses.BUTTON1_RELEASED
+MOUSE_RIGHT_DOWN = (getattr(curses, 'BUTTON3_PRESSED', 0)
+                    | getattr(curses, 'BUTTON3_CLICKED', 0))
+MOUSE_WHEEL_UP = curses.BUTTON4_PRESSED
+MOUSE_WHEEL_DOWN = getattr(curses, 'BUTTON5_PRESSED', 0)
+MOUSE_MOTION = getattr(curses, 'REPORT_MOUSE_POSITION', 0)
+
+
+def enable_mouse():
+    """Enable SGR click and button-drag reporting with zero click delay."""
+    try:
+        curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION)
+        curses.mouseinterval(0)
+    except curses.error:
+        return
+    try:
+        sys.stdout.write('\033[?1002h')
+        sys.stdout.flush()
+    except OSError:
+        pass
+
+
+def disable_mouse():
+    """Disable button-drag reporting and curses mouse events."""
+    try:
+        sys.stdout.write('\033[?1002l')
+        sys.stdout.flush()
+    except OSError:
+        pass
+    try:
+        curses.mousemask(0)
+    except curses.error:
+        pass
+
+
+def drain_mouse():
+    """Drain all queued mouse events from ncurses as (y, x, state) tuples."""
+    events = []
+    while True:
+        try:
+            _, cx, cy, _, state = curses.getmouse()
+        except curses.error:
+            break
+        events.append((cy, cx, state))
+    return events
 
 
 def put(win, y, x, text, attr=0):
@@ -1334,6 +1384,9 @@ def prompt(stdscr, label):
                 pass
             stdscr.refresh()
             k = stdscr.getch()
+            if k == curses.KEY_MOUSE:
+                drain_mouse()
+                continue
             if k == 3:
                 raise KeyboardInterrupt
             if k == 27:
@@ -1477,6 +1530,54 @@ def choose_menu(stdscr, title, items, note=None, redraw=None,
             stdscr.refresh()
 
             k = stdscr.getch()
+            if k == curses.KEY_MOUSE:
+                for my, mx, state in drain_mouse():
+                    if not (state & (MOUSE_LEFT_DOWN | MOUSE_RIGHT_DOWN
+                                     | MOUSE_WHEEL_UP | MOUSE_WHEEL_DOWN)):
+                        continue
+                    reason = ''
+                    if state & MOUSE_WHEEL_UP:
+                        level['idx'] = max(0, idx - 1)
+                        idx = level['idx']
+                        continue
+                    if state & MOUSE_WHEEL_DOWN:
+                        level['idx'] = min(len(options) - 1, idx + 1)
+                        idx = level['idx']
+                        continue
+                    if state & MOUSE_RIGHT_DOWN:
+                        if len(stack) == 1:
+                            return None
+                        stack.pop()
+                        break
+                    if state & MOUSE_LEFT_DOWN:
+                        if not (top <= my <= y + rows_for_note + 1
+                                and left <= mx <= left + inner + 1):
+                            if len(stack) == 1:
+                                return None
+                            stack.pop()
+                            break
+                        if (top + 1 <= my <= top + view
+                                and left + 1 <= mx <= left + inner):
+                            clicked_i = first + (my - (top + 1))
+                            if 0 <= clicked_i < len(options):
+                                level['idx'] = clicked_i
+                                idx = clicked_i
+                                item = options[clicked_i]
+                                if item.get('unavailable_reason'):
+                                    reason = item['unavailable_reason']
+                                    break
+                                if item.get('disabled'):
+                                    continue
+                                child = item.get('child')
+                                if child is not None:
+                                    child = child() if callable(child) else child
+                                    items_next = (active_first(list(child))
+                                                  if sort_items else list(child))
+                                    stack.append({'title': item['label'],
+                                                  'items': items_next, 'idx': 0})
+                                    break
+                                return item.get('payload')
+                continue
             reason = ''
             if k == 3:
                 raise KeyboardInterrupt

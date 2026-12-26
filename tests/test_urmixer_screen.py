@@ -4,10 +4,10 @@
     python3 tests/test_urmixer_screen.py
 
 Offline only.  The MIX knob on MAIN owns the INPUT and DAW faders: they
-are drawn from id 352, they move when the knob moves, and they move on
-the same frame as the key that moved the knob - not four seconds later.
-They are one crossfader, drawn the way dspMixFx draws it: at the centre
-detent both ends sit at half travel, not both pinned at full.
+are drawn from id 352 (read-only front-panel knob status), and no key or
+mouse action on the surface writes it.  They are one crossfader, drawn the
+way dspMixFx draws it: at the centre detent both ends sit at half travel,
+not both pinned at full.
 
 The +48V readout lives here too.  It is the mixing page you have open
 when you plug a microphone in, and it is read-only on every page,
@@ -183,6 +183,17 @@ class Mixer:
         os.write(self.fd, seq.encode())
         self.pump(seconds)
 
+    def drag(self, y0, x0, y1, x1, button=0, steps=3, seconds=0.45):
+        """Send an SGR button press, intermediate drag reports, and release."""
+        seq = '\033[<%d;%d;%dM' % (button, x0 + 1, y0 + 1)
+        for s in range(1, max(1, steps) + 1):
+            xi = int(round(x0 + (x1 - x0) * s / float(max(1, steps))))
+            yi = int(round(y0 + (y1 - y0) * s / float(max(1, steps))))
+            seq += '\033[<%d;%d;%dM' % (button + 32, xi + 1, yi + 1)
+        seq += '\033[<%d;%d;%dm' % (button, x1 + 1, y1 + 1)
+        os.write(self.fd, seq.encode())
+        self.pump(seconds)
+
     def at(self, needle):
         """(row, column) of the first occurrence of needle, or None."""
         for y, l in enumerate(self.lines()):
@@ -241,53 +252,59 @@ HALF = None          # set in main() from urmixer's own taper
 
 
 def test_knob_draws_faders():
+    import urengine, urmixer, urproto
     m = Mixer()
     try:
         check('opened on MAIN', 'MAIN' in (m.lines()[1] if m.lines() else ''),
               m.lines()[1] if len(m.lines()) > 1 else '')
 
-        # centre the knob
-        m.send('/', 0.6)
         mix = m.mix_line()
-        check('slash centres the knob', '+0' in mix, mix)
         lv = parse_levels(m.level_line())
-        # At the detent all three sit at half travel and read the same.
-        # HALF is derived from the module's own measured taper rather than
-        # spelled out here, so re-measuring the taper does not fail this.
-        check('centre: Input1/Input2/DAW all at half travel',
-              len(lv) >= 3 and lv[0] == HALF and lv[1] == HALF
-              and lv[2] == HALF,
-              m.level_line() + ' parsed=%r want %r' % (lv, HALF))
-        # The shape being fixed: dspMixFx does not draw the detent as three
-        # faders at unity, and half travel on this taper is nowhere near it.
-        check('centre is not full', HALF != '+6.0', 'HALF=' + repr(HALF))
+        check('MIX bar reads stored hardware value (-44)',
+              '-44' in mix and '?' not in mix, mix)
+        in_expect = urmixer.fmt_db(int(round(127 * (44 + 63) / 126.0))).strip()
+        daw_expect = urmixer.fmt_db(int(round(127 * (-44 + 63) / 126.0))).strip()
+        check('LEVEL matches MixBalance -44',
+              len(lv) >= 3 and lv[0] == in_expect and lv[1] == in_expect
+              and lv[2] == daw_expect,
+              m.level_line() + ' parsed=%r want %r/%r' % (lv, in_expect, daw_expect))
 
-        # hold comma toward INPUT - no pause between keys, and no wait after
-        t0 = time.time()
-        for _ in range(20):
-            m.send(',', 0.08)
-        elapsed = time.time() - t0
-        mix = m.mix_line()
-        lv = parse_levels(m.level_line())
-        check('comma moves the MIX bar without a settle wait',
-              elapsed < 4.0 and '+0' not in mix.split('DAW')[-1],
-              'elapsed=%.2f %s' % (elapsed, mix))
-        check('hard INPUT: DAW at -∞, Inputs still full',
-              len(lv) >= 3 and lv[0] == '+6.0' and lv[1] == '+6.0'
-              and lv[2] == '-∞',
-              m.level_line() + ' parsed=' + repr(lv))
-
-        m.send('/', 0.5)
-        for _ in range(20):
-            m.send('.', 0.08)
-        mix = m.mix_line()
-        lv = parse_levels(m.level_line())
-        check('hard DAW: Inputs at -∞, DAW still full',
-              len(lv) >= 3 and lv[0] == '-∞' and lv[1] == '-∞'
-              and lv[2] == '+6.0',
-              m.level_line() + ' parsed=' + repr(lv))
+        for k in (',', '.', '/'):
+            m.send(k, 0.25)
+        check('comma, dot, slash do not change MIX bar',
+              m.mix_line() == mix, '%r -> %r' % (mix, m.mix_line()))
+        check('comma, dot, slash do not change LEVEL',
+              parse_levels(m.level_line()) == lv,
+              '%r -> %r' % (lv, parse_levels(m.level_line())))
     finally:
         m.close()
+
+    mx = urmixer.Mixer(urengine.OfflineBackend('ur22c'), 'ur22c',
+                       urproto.MODELS['ur22c']['mixer'])
+    try:
+        mx.values[(0, 352)] = 0
+        c_in = urmixer.fmt_db(mx.knob_drawn('Input')).strip()
+        c_daw = urmixer.fmt_db(mx.knob_drawn('DAW')).strip()
+        check('centre: Input and DAW both at half travel',
+              c_in == HALF and c_daw == HALF,
+              'in=%r daw=%r want %r' % (c_in, c_daw, HALF))
+        check('centre is not full', HALF != '+6.0', 'HALF=' + repr(HALF))
+
+        mx.values[(0, 352)] = -63
+        l_in = urmixer.fmt_db(mx.knob_drawn('Input')).strip()
+        l_daw = urmixer.fmt_db(mx.knob_drawn('DAW')).strip()
+        check('hard INPUT: DAW at -∞, Input full',
+              l_in == '+6.0' and l_daw == '-∞',
+              'in=%r daw=%r' % (l_in, l_daw))
+
+        mx.values[(0, 352)] = 63
+        r_in = urmixer.fmt_db(mx.knob_drawn('Input')).strip()
+        r_daw = urmixer.fmt_db(mx.knob_drawn('DAW')).strip()
+        check('hard DAW: Input at -∞, DAW full',
+              r_in == '-∞' and r_daw == '+6.0',
+              'in=%r daw=%r' % (r_in, r_daw))
+    finally:
+        mx.close()
 
 
 def test_phantom_indicator():
@@ -1121,7 +1138,7 @@ def test_nothing_the_footer_says_gets_cut_off():
     for strip in urmixer.STRIPS:
         for bus in urmixer.BUSES:
             filled.append(('knob_refusal(%s, %s)' % (bus.label, strip.label),
-                           '%s on %s uses MIX knob (, . /)'
+                           '%s on %s uses front-panel MIX knob'
                            % (strip.label, bus.label)))
     for strip in urmixer.STRIPS:
         filled.append(('strip_silent(%s)' % strip.label,
@@ -1457,6 +1474,135 @@ def test_linked_inputs_merge_like_dspmixfx():
         m2.close()
 
 
+def test_mouse_drag_scroll_routes_and_menus():
+    """Verify fader/MIX drag, right-click bypass, «/» scroll, route clicks, and menus."""
+    import urmixer
+    m = Mixer(cols=100, rows=32)
+    try:
+        # 1. Right-click populated FX cell toggles bypass on a single click without polluting last_click
+        fx_label = None
+        fx_spot = None
+        for cand in ('FX 1', 'FX 2'):
+            sp = m.at(cand)
+            if sp is not None:
+                val = m.lines()[sp[0]][urmixer.GUTTER:urmixer.GUTTER + urmixer.STRIP_W].strip()
+                if val and val not in ('—', '·', '?'):
+                    fx_label, fx_spot = cand, sp
+                    break
+        check('a populated Input 1 FX slot is visible', fx_spot is not None, '')
+        if fx_spot is not None:
+            fy = fx_spot[0]
+            before_cell = m.lines()[fy][urmixer.GUTTER:urmixer.GUTTER + urmixer.STRIP_W].strip()
+            m.click(fy, m.strip_x(0), button=2)
+            after_cell = m.lines()[fy][urmixer.GUTTER:urmixer.GUTTER + urmixer.STRIP_W].strip()
+            check('single right-click on %s toggles bypass' % fx_label,
+                  before_cell != after_cell, '%r -> %r' % (before_cell, after_cell))
+            # A subsequent left-click on the same cell selects only (does not open picker)
+            m.click(fy, m.strip_x(0), button=0)
+            check('left-click after right-click does not open FX picker',
+                  'FX SLOT' not in '\n'.join(m.lines()), '')
+            # Restore bypass
+            m.click(fy, m.strip_x(0), button=2)
+
+        # 2. Clicking rev→ / ears→ toggles routing; MIX bar is read-only hardware status
+        rev_spot = m.at('rev→MAIN')
+        check('rev→MAIN is visible on row 2', rev_spot is not None, m.lines()[2])
+        if rev_spot is not None:
+            m.click(rev_spot[0], rev_spot[1] + 1)
+            check('clicking rev→MAIN switches to rev→STREAMING',
+                  'rev→STREAMING' in m.lines()[2], m.lines()[2])
+            m.click(rev_spot[0], rev_spot[1] + 1)
+        mix_spot = m.at('MIX  INPUT ')
+        check('MIX bar is visible on MAIN', mix_spot is not None, m.lines()[2])
+        if mix_spot is not None:
+            bar_x0 = mix_spot[1] + len('MIX  INPUT ')
+            before_mix = m.lines()[2][mix_spot[1]:]
+            m.drag(2, bar_x0, 2, bar_x0 + urmixer.MIX_W - 1, steps=4)
+            m.click(2, bar_x0 + urmixer.MIX_W - 1, button=0)
+            m.click(2, bar_x0, button=2)
+            m.click(2, bar_x0 + 2, button=64, release=False)
+            after_mix = m.lines()[2][mix_spot[1]:]
+            check('mouse interactions on MIX bar do not change MixBalance',
+                  before_mix == after_mix, '%r -> %r' % (before_mix, after_mix))
+
+        # 3. Fader drag on STREAMING DAW changes volume smoothly (wider hit box)
+        tabs = m.lines()[1]
+        m.click(1, tabs.index('STREAMING') + 1)
+        daw = 2
+        rows = m.fader_rows(daw)
+        level_y = m.at('LEVEL')[0]
+        check('DAW fader rows exist on STREAMING', len(rows) > 3, repr(rows))
+        if rows:
+            # Drag on the left edge of the strip column (outside the 3-col groove)
+            fx_edge = urmixer.GUTTER + daw * urmixer.STRIP_W
+            m.drag(rows[-1], fx_edge, rows[1], fx_edge, steps=4)
+            hi_db = m.lines()[level_y][fx_edge:fx_edge + urmixer.STRIP_W - 1].strip()
+            m.drag(rows[1], fx_edge, rows[-1], fx_edge, steps=4)
+            lo_db = m.lines()[level_y][fx_edge:fx_edge + urmixer.STRIP_W - 1].strip()
+            check('dragging fader edge changes DAW level', hi_db != lo_db,
+                  '%r -> %r' % (hi_db, lo_db))
+
+        # 4. FX picker menu responds to mouse outside-click cancel and row click
+        fx1_spot = m.at('FX 1')
+        if fx1_spot is not None:
+            fy = fx1_spot[0]
+            m.click(fy, m.strip_x(0))
+            m.click(fy, m.strip_x(0))
+            check('double-clicking FX 1 opens FX picker',
+                  'FX SLOT 1' in '\n'.join(m.lines()), '')
+            # Click outside menu box (row 0, col 0) cancels cleanly
+            m.click(0, 0)
+            check('clicking outside FX picker cancels it',
+                  'FX SLOT 1' not in '\n'.join(m.lines()), '')
+            # Re-open and click an option directly
+            m.click(fy, m.strip_x(0))
+            m.click(fy, m.strip_x(0))
+            opt = m.at('No Effect')
+            check('FX picker lists No Effect', opt is not None, '')
+            if opt is not None:
+                m.click(opt[0], opt[1] + 2)
+                check('clicking No Effect in FX picker closes menu and applies',
+                      'FX SLOT 1' not in '\n'.join(m.lines()), '')
+
+        # 5. Settings screen mouse selection, act, and right-click back
+        m.send('S', 0.6)
+        check('S opens settings', 'SETTINGS' in m.lines()[0], m.lines()[0])
+        hpf_spot = m.at('HPF frequency')
+        check('HPF frequency row visible', hpf_spot is not None, '')
+        if hpf_spot is not None:
+            before_hpf = m.lines()[hpf_spot[0]]
+            m.click(hpf_spot[0], hpf_spot[1] + 2)
+            after_hpf = m.lines()[hpf_spot[0]]
+            check('clicking selected HPF row changes frequency',
+                  before_hpf != after_hpf, '%r -> %r' % (before_hpf.strip(), after_hpf.strip()))
+        m.click(0, 0, button=2)
+        check('right-click exits settings screen',
+              'SETTINGS' not in m.lines()[0], m.lines()[0])
+    finally:
+        m.close()
+
+    # 6. Narrow 66x32 terminal: clicking »1 and «1 scrolls horizontally
+    m2 = Mixer(cols=66, rows=32)
+    try:
+        r_arrow = m2.at('»')
+        check('narrow terminal draws right scroll indicator »',
+              r_arrow is not None, repr(m2.lines()[3]))
+        if r_arrow is not None:
+            m2.click(r_arrow[0], r_arrow[1])
+            check('clicking » scrolls viewport right (shows «1)',
+                  '«1' in m2.lines()[3], repr(m2.lines()[3]))
+            l_arrow = m2.at('«')
+            check('left scroll indicator « is visible',
+                  l_arrow is not None, repr(m2.lines()[3]))
+            if l_arrow is not None:
+                m2.click(l_arrow[0], l_arrow[1])
+                check('clicking « scrolls viewport left back to INPUT 1',
+                      'INPUT 1' in m2.lines()[3] and '«' not in m2.lines()[3],
+                      repr(m2.lines()[3]))
+    finally:
+        m2.close()
+
+
 if __name__ == '__main__':
     # What the crossfader reads at half travel, from urmixer's own measured
     # taper - the fader table is not a straight line and 64 is not -28 dB.
@@ -1499,6 +1645,7 @@ if __name__ == '__main__':
     test_narrow_terminal_scrolls_horizontally()
     test_too_small_terminal_locks_until_resized()
     test_linked_inputs_merge_like_dspmixfx()
+    test_mouse_drag_scroll_routes_and_menus()
     print()
     if FAILURES:
         print('%d failed: %s' % (len(FAILURES), ', '.join(FAILURES)))

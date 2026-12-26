@@ -303,6 +303,13 @@ def test_phantom_is_still_a_switch():
               not foot(t).startswith('HELD'), foot(t))
         check('and it says to flip the switch',
               'Hardware switch' in status(t), status(t))
+        t.send('/MixBalance\n', 0.8)
+        check('found MixBalance', name_at(t) == 'MixBalance', foot(t))
+        t.send('\r', 0.5)
+        check('MixBalance cannot be picked up either',
+              not foot(t).startswith('HELD'), foot(t))
+        check('and it says hardware knob',
+              'Hardware knob' in status(t), status(t))
     finally:
         t.close()
 
@@ -1255,6 +1262,116 @@ def test_oneknob_guard_opens_modal_popup():
         t.close()
 
 
+def test_mouse_direct_chips_drag_header_and_modal():
+    """Verify direct-click chips/switches, knob drag, right-click cancel, header, and modals."""
+    t = Fx('--offline', '-M', 'ur22c', cols=120, rows=42)
+    try:
+        check('opened chstrip', t.goto_unit('chstrip'), t.lines()[0])
+
+        # 1. Direct-click KNEE chip option 'hard' writes immediately without pickup
+        knee = t.at('hard')
+        check('KNEE hard chip option visible', knee is not None, '')
+        if knee is not None:
+            t.click(knee[0], knee[1])
+            check('clicking hard selects it directly without HELD',
+                  'CompKnee' in foot(t) and 'raw 2' in foot(t)
+                  and not foot(t).startswith('HELD'), foot(t))
+
+        # 2. Direct-click COMPRESSOR master switch toggles ON <-> OFF immediately
+        comp = t.at('COMPRESSOR')
+        check('COMPRESSOR header visible', comp is not None, '')
+        if comp is not None:
+            line = t.lines()[comp[0]]
+            on_pos = line.find(' ON ', comp[1])
+            if on_pos >= 0:
+                t.click(comp[0], on_pos + 1)
+                check('clicking master ON toggles it to OFF',
+                      ' OFF ' in t.lines()[comp[0]]
+                      and not foot(t).startswith('HELD'),
+                      t.lines()[comp[0]])
+                off_pos = t.lines()[comp[0]].find(' OFF ', comp[1])
+                t.click(comp[0], off_pos + 1)
+                check('clicking master OFF toggles it back to ON',
+                      ' ON ' in t.lines()[comp[0]], t.lines()[comp[0]])
+
+        # 3. Click + drag on ATTACK knob changes value and commits on release
+        atk = t.at('ATTACK')
+        check('ATTACK knob visible', atk is not None, '')
+        if atk is not None:
+            t.click(atk[0], atk[1])  # select ATTACK
+            before = foot(t)
+            t.drag(atk[0], atk[1], atk[0] - 2, atk[1] + 2, steps=4)
+            after = foot(t)
+            check('dragging ATTACK knob changes value and releases on mouse-up',
+                  after != before and not after.startswith('HELD'),
+                  '%r -> %r' % (before, after))
+
+            # 4. Right-click while held cancels and restores original value
+            was = foot(t)
+            t.click(atk[0], atk[1])  # pick up
+            check('ATTACK picked up for cancel test',
+                  foot(t).startswith('HELD'), foot(t))
+            t.click(atk[0], atk[1], button=64)  # wheel up
+            check('wheel moved held ATTACK', foot(t) != was, foot(t))
+            t.click(atk[0], atk[1], button=2)   # right-click cancels
+            check('right-click cancels held knob and restores value',
+                  not foot(t).startswith('HELD') and 'raw ' in foot(t)
+                  and foot(t).split('raw ')[1].split()[0]
+                  == was.split('raw ')[1].split()[0],
+                  '%r vs %r' % (was, foot(t)))
+
+        # 5. Header [panel] toggles to [table] and FX MENU opens/cancels via mouse
+        view_spot = t.at('[panel]')
+        check('header [panel] badge visible', view_spot is not None, t.lines()[0])
+        if view_spot is not None:
+            t.click(view_spot[0], view_spot[1] + 1)
+            check('clicking [panel] switches to [table]',
+                  '[table]' in t.lines()[0], t.lines()[0])
+        menu_spot = t.at('FX MENU')
+        check('header FX MENU visible', menu_spot is not None, t.lines()[0])
+        if menu_spot is not None:
+            t.click(menu_spot[0], menu_spot[1] + 1)
+            check('clicking FX MENU opens navigation menu',
+                  'Other pages' in '\n'.join(t.lines()), '')
+            t.click(0, 0)
+            check('clicking outside FX MENU closes it',
+                  'Other pages' not in '\n'.join(t.lines()), '')
+
+        # 6. Direct-clicking 1-Knob 'on' after editing a band opens modal;
+        #    release does NOT dismiss it, and clicking [n/Esc] cancels it.
+        check('switched to mbcomp', t.goto_unit('mbcomp'), t.lines()[0])
+        check('back to panel view for mbcomp', t.panel(), t.lines()[0])
+        # Move Low Threshold to dirty a band parameter
+        t.send('\r', 0.2)
+        thr = t.at('THRESHOLD')
+        if thr is not None:
+            t.send('\x1b', 0.15)
+            t.click(thr[0], thr[1])
+            t.drag(thr[0], thr[1], thr[0] - 2, thr[1], steps=3)
+        # Click master 'OFF' switch on the 1-KNOB block header
+        ok_hdr = t.at('1-KNOB')
+        on_xy = None
+        if ok_hdr is not None:
+            line = t.lines()[ok_hdr[0]]
+            px = line.find(' OFF ', ok_hdr[1])
+            if px >= 0:
+                on_xy = (ok_hdr[0], px + 1)
+        check('1-Knob OFF master switch visible', on_xy is not None,
+              t.lines()[ok_hdr[0]] if ok_hdr else '')
+        if on_xy is not None:
+            t.click(on_xy[0], on_xy[1])
+            body = '\n'.join(t.lines())
+            check('clicking 1-Knob OFF opens ENABLE 1-KNOB? modal without release cancelling it',
+                  'ENABLE 1-KNOB?' in body, body[:200])
+            cancel_spot = t.at('[n/Esc]')
+            if cancel_spot is not None:
+                t.click(cancel_spot[0], cancel_spot[1] + 1)
+                check('clicking [n/Esc] cancels modal cleanly',
+                      'ENABLE 1-KNOB?' not in '\n'.join(t.lines()), '')
+    finally:
+        t.send('q', 0.3)
+
+
 if __name__ == '__main__':
     test_preset_builder_puts_device_state_first()
     print()
@@ -1307,6 +1424,7 @@ if __name__ == '__main__':
     test_mbcomp_graphs_react_to_parameters()
     test_streaming_gate_comp_ducker_curves_react()
     test_oneknob_guard_opens_modal_popup()
+    test_mouse_direct_chips_drag_header_and_modal()
     print()
     if FAILURES:
         print('%d failed: %s' % (len(FAILURES), ', '.join(FAILURES)))

@@ -67,10 +67,11 @@ DERIVED = {
 }
 
 
-# Hardware-only switches that report status but cannot be modified over SysEx.
+# Hardware-only controls that report status but cannot be modified over SysEx.
 HARDWARE = {
     'ur22c': {
         40: 'Hardware switch (+48V)',
+        352: 'Hardware knob (MIX)',
     },
 }
 

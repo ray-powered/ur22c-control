@@ -36,9 +36,10 @@ class DeviceDisconnected(RuntimeError):
     """Raised when the MIDI connection to the hardware fails or disconnects."""
 
 
-# Parameter IDs blocked at the transport layer (e.g. hardware switches).
+# Parameter IDs blocked at the transport layer (e.g. hardware switches/knobs).
 NEVER_WRITE = {
     40: 'front-panel +48V switch only - flip the switch on hardware',
+    352: 'front-panel MIX knob only - turn the knob on hardware',
 }
 
 

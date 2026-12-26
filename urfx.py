@@ -71,8 +71,30 @@ def draw_head(stdscr, app, width, C):
         path.extend(('Other pages', unit_label(app.unit_name)))
     head = ' urproto  %s  [%s]  %s  [%s] ' % (
         app.model, tag, ' > '.join(path), app.view)
-    put(stdscr, 0, 0, head.ljust(max(1, width - 1))[:max(1, width - 1)],
-        C(1) | curses.A_BOLD)
+    head_shown = head.ljust(max(1, width - 1))[:max(1, width - 1)]
+    put(stdscr, 0, 0, head_shown, C(1) | curses.A_BOLD)
+    hits = []
+    max_x = max(0, len(head_shown) - 1)
+    idx = head_shown.find('FX MENU')
+    if idx >= 0:
+        hits.append((0, 0, idx, min(max_x, idx + len('FX MENU') - 1), ('menu',)))
+    if app.unit_name in FX_UNITS.get(app.model, ()) or app.morphing():
+        inp_label = app.inputs[inp]
+        idx = head_shown.find(inp_label)
+        if idx >= 0:
+            hits.append((0, 0, idx, min(max_x, idx + len(inp_label) - 1),
+                         ('input_next',)))
+    if app.morphing():
+        snap_label = 'Snapshot %d' % (app.snap_idx + 1)
+        idx = head_shown.find(snap_label)
+        if idx >= 0:
+            hits.append((0, 0, idx, min(max_x, idx + len(snap_label) - 1),
+                         ('snap_next',)))
+    view_tag = '[%s]' % app.view
+    idx = head_shown.rfind(view_tag)
+    if idx >= 0:
+        hits.append((0, 0, idx, min(max_x, idx + len(view_tag) - 1),
+                     ('toggle_view',)))
 
     slots = app.slots(inp)
     bits = ['%s=%s' % (n.replace('Input FX ', ''), text)
@@ -86,7 +108,14 @@ def draw_head(stdscr, app, width, C):
     else:
         line = ' tab/m menu  |  %s%s' % ('  '.join(bits) or 'slot map unavailable',
                                          suffix)
-    put(stdscr, 1, 1, line[:max(1, width - 2)], curses.A_DIM)
+    line_shown = line[:max(1, width - 2)]
+    put(stdscr, 1, 1, line_shown, curses.A_DIM)
+    for menu_lbl in ('tab/m: menu', 'tab/m menu'):
+        idx = line_shown.find(menu_lbl)
+        if idx >= 0:
+            hits.append((1, 1, 1 + idx, 1 + idx + len(menu_lbl) - 1, ('menu',)))
+            break
+    return hits
 
 
 def draw_panel(stdscr, app, height, width, C):
@@ -95,17 +124,31 @@ def draw_panel(stdscr, app, height, width, C):
     placed, dropped = urpanel.flow(app.blocks, 3, 1, bottom, width - 1)
 
     app.cells = []
-    app.hits = []
+    snap_hits = []
     for block, x, y in placed:
         app.cells.extend(urpanel.cell_positions(block, x, y, look))
         if block.draw is urpanel.morph_curve:
             for snap, col in enumerate(urpanel.morph_dot_cols(block.w)):
-                app.hits.append((y + 1, y + block.h - 1,
-                                 x + max(0, col - 2),
-                                 x + min(block.w - 1, col + 2),
-                                 ('snap', snap)))
-    app.hits = [(c.y, c.y + c.h - 1, c.x, c.x + c.w - 1, c.name)
-                for c in app.cells] + app.hits
+                snap_hits.append((y + 1, y + block.h - 1,
+                                  x + max(0, col - 2),
+                                  x + min(block.w - 1, col + 2),
+                                  ('snap', snap)))
+    cell_hits = []
+    for c in app.cells:
+        if c.kind == 'master':
+            cell_hits.append((c.y, c.y, c.x, c.x + c.w - 1,
+                              ('toggle', c.name, c.spec)))
+        elif c.kind == 'chips':
+            _, spans, _ = urpanel.chip_text(c.label, c.spec, look(c.name))
+            for i, (v, col, opt_w) in enumerate(spans):
+                off = col + i
+                cell_hits.append((c.y, c.y, c.x + off, c.x + off + opt_w - 1,
+                                  ('chip_opt', c.name, c.spec, v)))
+            cell_hits.append((c.y, c.y, c.x, c.x + c.w - 1,
+                              ('chip_cycle', c.name, c.spec)))
+        else:
+            cell_hits.append((c.y, c.y + c.h - 1, c.x, c.x + c.w - 1, c.name))
+    app.hits = cell_hits + snap_hits
     if app.cells and app.cell(app.cursor) is None:
         app.cursor = app.cells[0].name
 
@@ -230,9 +273,10 @@ def draw(stdscr, app, flush=True):
     C = curses.color_pair
 
     app.settle_cursor()
-    draw_head(stdscr, app, width, C)
+    head_hits = draw_head(stdscr, app, width, C)
     body = draw_panel if app.view == 'panel' else draw_table
     dropped = body(stdscr, app, height, width, C)
+    app.hits.extend(head_hits)
 
     foot = 4 if app.show_notes else 2
     head, note = footer(app)
@@ -276,16 +320,17 @@ HELP = """
    v                     toggle panel / table view
    /                     search parameter by name
    w                     save edits to user preset (in Preset Editor)
-   click / wheel         move cursor (or click a 1..9 red dot in Preset Editor)
+   click / wheel         move cursor, open menu/view, or pick 1..9 snapshot
+   click switch / chip   toggle ON/OFF or select chip option directly
 
  Editing a control
-   enter / click         pick up the cell under the cursor
-   arrows / h l / wheel  adjust value - each step is written immediately
+   enter / click         pick up the cell under the cursor (double-click ok)
+   arrows / wheel / drag adjust value - each step is written immediately
    H / L                 adjust by 10 steps
    d / n / x             set to default / minimum / maximum
    =                     enter an exact numeric value
    enter / click         release and keep the new value
-   esc                   cancel and restore the value from before pickup
+   esc / right-click     cancel and restore the value from before pickup
 
    Hold Shift while dragging with the mouse to select terminal text.
 
@@ -770,6 +815,22 @@ def open_settings(stdscr, app, row=0):
         stdscr.nodelay(True)
         if ch == 3:
             raise KeyboardInterrupt
+        if ch == curses.KEY_MOUSE:
+            for cy, cx, state in urpanel.drain_mouse():
+                if state & urpanel.MOUSE_WHEEL_UP:
+                    row = max(0, row - 1)
+                elif state & urpanel.MOUSE_WHEEL_DOWN:
+                    row = min(len(rows) - 1, row + 1)
+                elif state & urpanel.MOUSE_RIGHT_DOWN:
+                    return
+                elif state & urpanel.MOUSE_LEFT_DOWN:
+                    for i in range(len(rows)):
+                        ry = 2 + i * 3
+                        if ry <= cy <= ry + 1:
+                            row = i
+                            settings_act(app, rows[row])
+                            break
+            continue
         if ch in (ord('q'), ord('Q'), ESC):
             return
         if ch in (curses.KEY_UP, ord('k')):
@@ -806,8 +867,8 @@ def _prompt_pitchfix_restore(stdscr, app):
         lines = textwrap.wrap('Saved (%d modified): %s' % (len(diffs), summary), bw - 4)
         for i, ln in enumerate(lines[:2]):
             put(stdscr, y0 + 4 + i, x0 + 2, ln, curses.color_pair(4))
-        put(stdscr, y0 + 7, x0 + 2,
-            '[y] Restore saved config   [n/Esc] Keep defaults'[:bw - 4],
+        btn_txt = '[y] Restore saved config   [n/Esc] Keep defaults'[:bw - 4]
+        put(stdscr, y0 + 7, x0 + 2, btn_txt,
             curses.color_pair(5) | curses.A_BOLD)
         stdscr.refresh()
 
@@ -818,6 +879,20 @@ def _prompt_pitchfix_restore(stdscr, app):
             raise KeyboardInterrupt
         if ch == curses.KEY_RESIZE:
             app.repaint = True
+            continue
+        if ch == curses.KEY_MOUSE:
+            for cy, cx, state in urpanel.drain_mouse():
+                if state & urpanel.MOUSE_RIGHT_DOWN:
+                    return False
+                if state & urpanel.MOUSE_LEFT_DOWN:
+                    if not (y0 <= cy <= y0 + bh - 1 and x0 <= cx <= x0 + bw - 1):
+                        return False
+                    if cy == y0 + 7:
+                        n_idx = btn_txt.find('[n/Esc]')
+                        if n_idx >= 0 and cx >= x0 + 2 + n_idx:
+                            return False
+                        if x0 + 2 <= cx < (x0 + 2 + n_idx if n_idx >= 0 else x0 + bw - 2):
+                            return True
             continue
         if ch in (ord('y'), ord('Y')):
             return True
@@ -868,8 +943,8 @@ def _prompt_confirm_write(stdscr, app):
             for ln in full_lines:
                 put(stdscr, ry, x0 + 2, ln, curses.A_NORMAL)
                 ry += 1
-        put(stdscr, y0 + bh - 2, x0 + 2,
-            '[y] Confirm   [n/Esc] Cancel'[:inner_w],
+        btn_txt = '[y] Confirm   [n/Esc] Cancel'[:inner_w]
+        put(stdscr, y0 + bh - 2, x0 + 2, btn_txt,
             curses.color_pair(5) | curses.A_BOLD)
         stdscr.refresh()
 
@@ -881,6 +956,27 @@ def _prompt_confirm_write(stdscr, app):
         if ch == curses.KEY_RESIZE:
             app.repaint = True
             continue
+        if ch == curses.KEY_MOUSE:
+            picked = None
+            for cy, cx, state in urpanel.drain_mouse():
+                if state & urpanel.MOUSE_RIGHT_DOWN:
+                    picked = ord('n')
+                    break
+                if state & urpanel.MOUSE_LEFT_DOWN:
+                    if not (y0 <= cy <= y0 + bh - 1 and x0 <= cx <= x0 + bw - 1):
+                        picked = ord('n')
+                        break
+                    if cy == y0 + bh - 2:
+                        n_idx = btn_txt.find('[n/Esc]')
+                        if n_idx >= 0 and cx >= x0 + 2 + n_idx:
+                            picked = ord('n')
+                            break
+                        if x0 + 2 <= cx < (x0 + 2 + n_idx if n_idx >= 0 else x0 + bw - 2):
+                            picked = ord('y')
+                            break
+            if picked is None:
+                continue
+            ch = picked
         if ch in (ord('y'), ord('Y')):
             before = app.status
             app.write(spec, value, confirmed=True)
@@ -950,8 +1046,18 @@ def show_help(stdscr):
         put(stdscr, i, 2, line)
     stdscr.refresh()
     stdscr.nodelay(False)
-    if stdscr.getch() == 3:
-        raise KeyboardInterrupt
+    while True:
+        ch = stdscr.getch()
+        if ch == 3:
+            raise KeyboardInterrupt
+        if ch == curses.KEY_RESIZE:
+            continue
+        if ch == curses.KEY_MOUSE:
+            if any(state & (urpanel.MOUSE_LEFT_DOWN | urpanel.MOUSE_RIGHT_DOWN)
+                   for _, _, state in urpanel.drain_mouse()):
+                return
+            continue
+        return
 
 
 # -------------------------------------------------------------------- loop
@@ -965,39 +1071,115 @@ def hit_at(app, y, x):
 
 
 def on_mouse(stdscr, app, y, x, state):
-    """Handle mouse click and scroll wheel events."""
+    """Handle mouse click, drag, right-click cancel, and scroll wheel events."""
+    if state & urpanel.MOUSE_LEFT_UP:
+        drag = getattr(app, 'mouse_drag', None)
+        if drag is not None:
+            app.mouse_drag = None
+            if app.held is not None and app.held['name'] == drag['name']:
+                if drag['moved'] or drag['already_held']:
+                    app.release(send=True)
+        return
+    if state & urpanel.MOUSE_MOTION:
+        drag = getattr(app, 'mouse_drag', None)
+        if (drag is not None and app.held is not None
+                and app.held['name'] == drag['name']):
+            spec = app.held['spec']
+            delta_px = (drag['start_y'] - y) * 2 + (x - drag['start_x'])
+            if delta_px != 0:
+                span = max(1, spec[P_MAX] - spec[P_MIN])
+                scale_step = max(1, int(round(span / 48.0)))
+                drag['moved'] = True
+                app.turn_to(drag['start_val'] + delta_px * scale_step)
+        return
+
     held = app.held is not None
-    wheel_up = state & curses.BUTTON4_PRESSED
-    wheel_dn = state & getattr(curses, 'BUTTON5_PRESSED', 0)
+    wheel_up = state & urpanel.MOUSE_WHEEL_UP
+    wheel_dn = state & urpanel.MOUSE_WHEEL_DOWN
     if wheel_up or wheel_dn:
         if held:
-            app.turn(1 if wheel_up else -1)
+            spec = app.held['spec']
+            span = max(1, spec[P_MAX] - spec[P_MIN])
+            step = max(1, span // 40)
+            app.turn(step if wheel_up else -step)
         else:
-            app.step(0, -1 if wheel_up else 1)
+            app.move_list(-1 if wheel_up else 1)
         return
-    if not (state & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED
-                     | curses.BUTTON1_DOUBLE_CLICKED)):
+    if state & urpanel.MOUSE_RIGHT_DOWN:
+        app.mouse_drag = None
+        if held:
+            app.release(send=False)
         return
-    name = hit_at(app, y, x)
-    if name is None:
+    if not (state & urpanel.MOUSE_LEFT_DOWN):
+        return
+    target = hit_at(app, y, x)
+    if target is None:
+        if held:
+            app.mouse_drag = None
+            app.release(send=True)
         return
     if held:
-        if app.held['name'] == name:
-            app.release(send=True)
+        if isinstance(target, str) and app.held['name'] == target:
+            if state & curses.BUTTON1_CLICKED:
+                app.mouse_drag = None
+                app.release(send=True)
+            else:
+                app.mouse_drag = {
+                    'name': target, 'start_y': y, 'start_x': x,
+                    'start_val': app.held['value'],
+                    'moved': False, 'already_held': True,
+                }
         else:
             app.say('Release control first (enter/esc)')
         return
-    if isinstance(name, tuple) and name[0] == 'snap':
-        app.open_context('morphing', app.input_idx, name[1])
+    if isinstance(target, tuple):
+        kind = target[0]
+        if kind == 'menu':
+            open_navigation(stdscr, app)
+        elif kind == 'toggle_view':
+            app.view = 'table' if app.view == 'panel' else 'panel'
+            app.repaint = True
+            app.top = 0
+        elif kind == 'input_next':
+            app.open_input(1)
+        elif kind == 'snap_next':
+            app.open_snapshot(1)
+        elif kind == 'snap':
+            app.open_context('morphing', app.input_idx, target[1])
+        elif kind == 'toggle':
+            _, name, spec = target
+            app.cursor = name
+            lo, hi = spec[P_MIN], spec[P_MAX]
+            cur = app.value_of(spec)
+            nxt = hi if cur == lo else lo
+            app.write(spec, nxt)
+        elif kind == 'chip_opt':
+            _, name, spec, val = target
+            app.cursor = name
+            app.write(spec, val)
+        elif kind == 'chip_cycle':
+            _, name, spec = target
+            app.cursor = name
+            lo, hi = spec[P_MIN], spec[P_MAX]
+            cur = app.value_of(spec)
+            nxt = lo if cur is None else lo + ((cur - lo + 1) % max(1, hi - lo + 1))
+            app.write(spec, nxt)
         return
-    if name == app.cursor:
-        if name == SWEET_NAME:
+    if target == app.cursor or (state & curses.BUTTON1_DOUBLE_CLICKED):
+        app.cursor = target
+        if target == SWEET_NAME:
             sweet_pick(stdscr, app)
             app.repaint = True
         else:
             app.grab()
+            if app.held is not None and (state & curses.BUTTON1_PRESSED):
+                app.mouse_drag = {
+                    'name': target, 'start_y': y, 'start_x': x,
+                    'start_val': app.held['value'],
+                    'moved': False, 'already_held': False,
+                }
     else:
-        app.cursor = name
+        app.cursor = target
 
 
 def run(stdscr, app):
@@ -1006,11 +1188,8 @@ def run(stdscr, app):
         curses.set_escdelay(50)
     except (AttributeError, curses.error):
         pass
-    try:
-        curses.mousemask(curses.ALL_MOUSE_EVENTS)
-        curses.mouseinterval(120)
-    except curses.error:
-        pass
+    urpanel.enable_mouse()
+    app.mouse_drag = None
     if curses.has_colors():
         curses.start_color()
         curses.use_default_colors()
@@ -1053,6 +1232,7 @@ def run(stdscr, app):
                         app.cache.clear()
                         app.dirty.clear()
                         app.held = None
+                        app.mouse_drag = None
                         app.pending = None
                         app.pending_guard = None
                         app.confirm = None
@@ -1092,16 +1272,15 @@ def run(stdscr, app):
                     app.say('No card connected — UI locked (press q or Ctrl+C to quit)')
                 continue
             if ch == curses.KEY_MOUSE:
-                try:
-                    _, cx, cy, _, state = curses.getmouse()
-                except curses.error:
-                    continue
-                if app.pending is not None or app.confirm is not None:
-                    app.pending = app.pending_guard = app.confirm = None
-                    app.say('Cancelled')
-                    continue
-                on_mouse(stdscr, app, cy, cx, state)
+                for cy, cx, state in urpanel.drain_mouse():
+                    if app.pending is not None or app.confirm is not None:
+                        if state & (urpanel.MOUSE_LEFT_DOWN | urpanel.MOUSE_RIGHT_DOWN):
+                            app.pending = app.pending_guard = app.confirm = None
+                            app.say('Cancelled')
+                        continue
+                    on_mouse(stdscr, app, cy, cx, state)
                 continue
+            app.mouse_drag = None
 
             if app.pending is not None:
                 spec, value, deadline = app.pending
@@ -1249,8 +1428,8 @@ def run(stdscr, app):
             elif ch == curses.KEY_RESIZE:
                 app.repaint = True
     finally:
+        urpanel.disable_mouse()
         try:
-            curses.mousemask(0)
             curses.curs_set(1)
         except curses.error:
             pass

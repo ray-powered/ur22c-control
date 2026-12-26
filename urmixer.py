@@ -347,6 +347,7 @@ class Mixer:
         self.adjust = None         # key of the row being dialled, or None
         self.hits = []             # (y0, y1, x0, x1, target) from last draw()
         self.last_click = None
+        self.drag = None
         self.values = {}
         self.pending = {}          # (ch, param) -> (wanted, t_last_write)
         self.msg, self.msg_until = '', 0.0
@@ -1046,9 +1047,9 @@ def act(stdscr, mx, strip, row, alt=False):
             else:
                 mx.say('%s has no fader on this bus' % strip.label)
             return
-        if BUSES[mx.bus].knob_owned(strip):
-            mx.say('%s on %s uses MIX knob (, . /)'
-                   % (strip.label, BUSES[mx.bus].label), 2.5)
+        why = knob_refusal(mx, strip)
+        if why:
+            mx.say(why, 2.5)
             return
         mx.adjust = row.key
         return
@@ -1258,7 +1259,7 @@ def _draw_linked_inputs(stdscr, mx, bus, top_rows, n_top, cur_row,
     if vol_spec:
         draw_fader(stdscr, y_fader_top, fader_h, fx, vol, vol_spec,
                    sel_pair and not bus.knob_owned(s0), dim=silent)
-        mx.hit(y_fader_top, y_fader_top + fader_h - 1, fx, fx + 2,
+        mx.hit(y_fader_top, y_fader_top + fader_h - 1, sx, sx + pair_w - 1,
                ('fader', 0, y_fader_top, fader_h))
     for k, slot in enumerate((0, 1)):
         draw_meter(stdscr, y_fader_top, fader_h, fx + 4 + k, mx.meter(slot))
@@ -1298,6 +1299,7 @@ def draw(stdscr, mx):
     h, w = stdscr.getmaxyx()
     if too_small(h, w):
         mx.adjust = None
+        mx.drag = None
         draw_too_small(stdscr, h, w)
         stdscr.noutrefresh()
         curses.doupdate()
@@ -1370,15 +1372,21 @@ def draw(stdscr, mx):
     x = 1
     rv_type = labels_of(mx.spec('ReverbType')).get(
         mx.get(mx.spec('ReverbType')), '?')
+    x0 = x
     x = put_field(stdscr, w, 2, x, 'REV-X %s %s'
                   % (rv_type, fmt_rev_time(mx.get(mx.spec('ReverbTime')))),
                   curses.color_pair(6))
+    if x > x0:
+        mx.hit(2, 2, x0, max(x0, x - 3), ('revx',))
     for name, arrow in (('ReverbOutput', 'rev→'), ('MonitorSource', 'ears→')):
         _, target = mx.route(name)
+        x0 = x
         x = put_field(stdscr, w, 2, x,
                       arrow + (target.label if target else '?'),
                       (curses.color_pair(4) | curses.A_BOLD) if target is bus
                       else (curses.color_pair(2) | curses.A_BOLD))
+        if x > x0:
+            mx.hit(2, 2, x0, max(x0, x - 3), ('route', name))
 
     mix_spec = mx.spec('MixBalance')
     if bus.knob and mix_spec:
@@ -1387,8 +1395,10 @@ def draw(stdscr, mx):
         if mv is not None:
             lo, hi = mix_spec[P_MIN], mix_spec[P_MAX]
             bar[round((mv - lo) * (MIX_W - 1) / (hi - lo))] = '#'
-        put_field(stdscr, w, 2, max(x, 46), 'MIX  INPUT %s DAW  %s'
-                  % (''.join(bar), '?' if mv is None else '%+d' % mv),
+        mix_x = max(x, 46)
+        mix_str = 'MIX  INPUT %s DAW  %s' % (
+            ''.join(bar), '?' if mv is None else '%+d' % mv)
+        put_field(stdscr, w, 2, mix_x, mix_str,
                   curses.color_pair(2) | curses.A_BOLD)
 
     for r in range(n_top):
@@ -1450,7 +1460,7 @@ def draw(stdscr, mx):
         if vol_spec:
             draw_fader(stdscr, y_fader_top, fader_h, fx, vol, vol_spec,
                        sel and not bus.knob_owned(strip), dim=silent)
-            mx.hit(y_fader_top, y_fader_top + fader_h - 1, fx, fx + 2,
+            mx.hit(y_fader_top, y_fader_top + fader_h - 1, sx, sx + STRIP_W - 2,
                    ('fader', i, y_fader_top, fader_h))
         if strip.meter:
             for k, slot in enumerate(strip.meter):
@@ -1494,6 +1504,7 @@ def draw(stdscr, mx):
     if mx.col0 > 0:
         put(stdscr, y_names, 1, '«%d' % mx.col0,
             curses.color_pair(2) | curses.A_BOLD)
+        mx.hit(y_names, y_names, 1, 4, ('scroll', -1))
 
     # master column: metering and STREAMING bus insert FX (M.B.Comp)
     mx_x = GUTTER + (len(STRIPS) - mx.col0) * STRIP_W
@@ -1530,12 +1541,18 @@ def draw(stdscr, mx):
         put(stdscr, y_db, mx_x, 'analog'.center(STRIP_W - 1), db_attr)
         ms_attr = (curses.A_REVERSE | curses.A_BOLD) if (master_sel and cur_row.key == 'ms') else curses.color_pair(6)
         put(stdscr, y_ms, mx_x, 'knob'.center(STRIP_W - 1), ms_attr)
+        if clickable:
+            mx.hit(y_db, y_db, mx_x, mx_x + STRIP_W - 2,
+                   ('cell', len(STRIPS), row_index('level')))
+            mx.hit(y_ms, y_ms, mx_x, mx_x + STRIP_W - 2,
+                   ('cell', len(STRIPS), row_index('ms')))
 
     visible_end = len(STRIPS) + 1 if master_drawn else mx.col0 + drawn
     hidden_right = max(0, total_cols - visible_end)
     if hidden_right > 0:
         put(stdscr, y_names, w - 4, '»%d' % hidden_right,
             curses.color_pair(2) | curses.A_BOLD)
+        mx.hit(y_names, y_names, max(0, w - 4), w - 1, ('scroll', 1))
 
     if time.time() < mx.msg_until:
         put(stdscr, y_status, 1, short(mx.msg, w - 3),
@@ -1577,7 +1594,6 @@ HELP = [
     ('', 'Direct shortcuts:'),
     ('PgUp / PgDn', 'fader up / down by 8 steps'),
     ('Home / End / 0', 'fader to 0 dB / -∞'),
-    (',  .  /', 'MIX balance toward INPUT / DAW / centre (MAIN only)'),
     ('m  s  x', 'mute / solo / clear all solos on current bus'),
     ('[  ]  \\', 'pan left / right / centre (STREAMING only)'),
     ('r  R', 'reverb send down / up (input strips)'),
@@ -1592,10 +1608,10 @@ HELP = [
     ('S', 'open settings (HPF frequency, USB card mode)'),
     ('', ''),
     ('', 'Mouse:'),
-    ('click', 'select strip, cell, or bus tab'),
-    ('click again', 'same as enter (right-click: same as space)'),
-    ('click fader / [M] [S]', 'set fader level / toggle mute or solo'),
-    ('wheel on fader', 'adjust fader by 8 steps (hold Shift to select text)'),
+    ('click', 'select strip, cell, tab, route, or «/» scroll'),
+    ('click again / r-click', 'primary action / secondary (FX bypass, solo)'),
+    ('click / drag fader', 'set or drag fader level'),
+    ('wheel', 'adjust fader / pan / rev / REV-X (Shift selects text)'),
     ('', ''),
     ('?  q', 'show this help / quit'),
 ]
@@ -1616,10 +1632,21 @@ def show_help(stdscr):
     put(stdscr, min(h - 1, 3 + len(shown)), 4, tail, curses.color_pair(6))
     stdscr.refresh()
     stdscr.nodelay(False)
-    ch = stdscr.getch()
-    stdscr.nodelay(True)
-    if ch == 3:
-        raise KeyboardInterrupt
+    try:
+        while True:
+            ch = stdscr.getch()
+            if ch == 3:
+                raise KeyboardInterrupt
+            if ch == curses.KEY_RESIZE:
+                continue
+            if ch == curses.KEY_MOUSE:
+                if any(state & (urpanel.MOUSE_LEFT_DOWN | urpanel.MOUSE_RIGHT_DOWN)
+                       for _, _, state in urpanel.drain_mouse()):
+                    break
+                continue
+            break
+    finally:
+        stdscr.nodelay(True)
 
 
 def input_only(mx, strip):
@@ -1638,6 +1665,7 @@ from urengine import card_configuration          # noqa: E402
 
 def run_outside_curses(stdscr, argv, prompt):
     """Suspend curses, run an interactive command, and restore the screen."""
+    urpanel.disable_mouse()
     curses.endwin()
     print('\n%s\n' % prompt)
     try:
@@ -1653,6 +1681,7 @@ def run_outside_curses(stdscr, argv, prompt):
     stdscr.clear()
     stdscr.refresh()
     curses.doupdate()
+    urpanel.enable_mouse()
     return code
 
 
@@ -1723,6 +1752,25 @@ def settings_screen(stdscr, mx, row=0):
         stdscr.nodelay(True)
         if ch == 3:
             raise KeyboardInterrupt
+        if ch == curses.KEY_MOUSE:
+            for cy, cx, state in urpanel.drain_mouse():
+                if state & urpanel.MOUSE_WHEEL_UP:
+                    row = max(0, row - 1)
+                elif state & urpanel.MOUSE_WHEEL_DOWN:
+                    row = min(len(rows) - 1, row + 1)
+                elif state & urpanel.MOUSE_RIGHT_DOWN:
+                    return
+                elif state & urpanel.MOUSE_LEFT_DOWN:
+                    for i in range(len(rows)):
+                        ry = 2 + i * 3
+                        if ry <= cy <= ry + 1:
+                            if row == i or (state & curses.BUTTON1_DOUBLE_CLICKED):
+                                row = i
+                                settings_act(stdscr, mx, rows[row], 1)
+                            else:
+                                row = i
+                            break
+            continue
         if ch in (ord('q'), 27):
             return
         if ch in (curses.KEY_UP, ord('k')):
@@ -1747,15 +1795,31 @@ def ask(stdscr, question, lines):
                 put(stdscr, y, 4, part)
                 y += 1
         y += 1
-    put(stdscr, min(h - 2, y + 1), 4, 'Confirm? [y/N]',
+    y_conf = min(h - 2, y + 1)
+    put(stdscr, y_conf, 4, 'Confirm? [y/N]',
         curses.color_pair(5) | curses.A_BOLD)
     stdscr.refresh()
     stdscr.nodelay(False)
-    ch = stdscr.getch()
-    stdscr.nodelay(True)
-    if ch == 3:
-        raise KeyboardInterrupt
-    return ch in (ord('y'), ord('Y'))
+    try:
+        while True:
+            ch = stdscr.getch()
+            if ch == 3:
+                raise KeyboardInterrupt
+            if ch == curses.KEY_RESIZE:
+                continue
+            if ch == curses.KEY_MOUSE:
+                for cy, cx, state in urpanel.drain_mouse():
+                    if state & urpanel.MOUSE_RIGHT_DOWN:
+                        return False
+                    if state & urpanel.MOUSE_LEFT_DOWN:
+                        if cy == y_conf and 13 <= cx <= 15:
+                            return True
+                        if cy == y_conf and 16 <= cx <= 18:
+                            return False
+                continue
+            return ch in (ord('y'), ord('Y'))
+    finally:
+        stdscr.nodelay(True)
 
 
 def settings_act(stdscr, mx, row, direction):
@@ -1870,7 +1934,7 @@ def adjusting(mx, strip, key):
 def knob_refusal(mx, strip):
     """Reason why this strip's fader cannot be moved, or None."""
     if BUSES[mx.bus].knob_owned(strip):
-        return '%s on %s uses MIX knob (, . /)' % (
+        return '%s on %s uses front-panel MIX knob' % (
             strip.label, BUSES[mx.bus].label)
     return None
 
@@ -1899,12 +1963,61 @@ def fader_value(spec, y, top, height):
     return int(round(lo + max(0.0, min(1.0, frac)) * (hi - lo)))
 
 
+def _scroll_viewport(mx, stdscr, step):
+    """Scroll horizontal strip viewport by `step` columns and keep sel visible."""
+    w = stdscr.getmaxyx()[1] if stdscr is not None else 80
+    cap = max(1, (w - GUTTER) // STRIP_W)
+    total = len(STRIPS) + (1 if BUSES[mx.bus].key == 'stream' else 0)
+    max_col0 = max(0, total - cap)
+    target = max(0, min(max_col0, mx.col0 + step))
+    if mx.linked() and target == 1:
+        target = min(max_col0, 2) if step > 0 else 0
+    mx.col0 = target
+    if mx.sel < mx.col0:
+        mx.sel = mx.col0
+    elif mx.sel >= mx.col0 + cap:
+        mx.sel = max(0, mx.col0 + cap - 1)
+    normalize_sel(mx)
+
+
 def on_mouse(stdscr, mx, y, x, state):
     """One mouse report.  Returns False to quit, like handle()."""
+    if state & urpanel.MOUSE_LEFT_UP:
+        mx.drag = None
+        return True
+    if state & urpanel.MOUSE_MOTION:
+        if stdscr is not None and too_small(*stdscr.getmaxyx()):
+            mx.drag = None
+            return True
+        if not mx.connected:
+            mx.drag = None
+            return True
+        drag = mx.drag
+        if drag is not None:
+            if drag[0] == 'fader':
+                _, i, top, height = drag
+                strip = strip_at(mx, i)
+                mx.row = row_index('level')
+                if not knob_refusal(mx, strip):
+                    spec = mx.bus_spec(strip, 'Volume')
+                    if spec:
+                        mx.put(spec, linked_channels(mx, strip, 'level'),
+                               fader_value(spec, y, top, height))
+        return True
+
+    wheel_up = state & urpanel.MOUSE_WHEEL_UP
+    wheel_dn = state & urpanel.MOUSE_WHEEL_DOWN
+    left_down = bool(state & urpanel.MOUSE_LEFT_DOWN)
+    right_down = bool(state & urpanel.MOUSE_RIGHT_DOWN)
+    if not (wheel_up or wheel_dn or left_down or right_down):
+        return True
+
     if stdscr is not None and too_small(*stdscr.getmaxyx()):
         mx.adjust = None
+        mx.drag = None
         return True
     if not mx.connected:
+        mx.drag = None
         mx.say('No card connected — UI locked (press q or Ctrl+C to quit)', 2.0)
         return True
     what = hit_at(mx, y, x)
@@ -1914,23 +2027,35 @@ def on_mouse(stdscr, mx, y, x, state):
 
     mx.adjust = None
 
-    wheel_up = state & curses.BUTTON4_PRESSED
-    wheel_dn = state & getattr(curses, 'BUTTON5_PRESSED', 0)
     if wheel_up or wheel_dn:
-        if kind != 'fader':
+        if kind == 'fader' or (kind == 'cell' and ROWS[what[2]].key == 'level'):
+            strip_at(mx, what[1])
+            mx.row = row_index('level')
+            return handle(stdscr, mx,
+                          curses.KEY_PPAGE if wheel_up else curses.KEY_NPAGE)
+        if kind == 'cell' and ROWS[what[2]].key == 'pan':
+            strip_at(mx, what[1])
+            mx.row = what[2]
+            return handle(stdscr, mx, ord(']') if wheel_up else ord('['))
+        if kind == 'cell' and ROWS[what[2]].key == 'rev':
+            strip_at(mx, what[1])
+            mx.row = what[2]
+            return handle(stdscr, mx, ord('R') if wheel_up else ord('r'))
+        if kind == 'revx':
+            return handle(stdscr, mx, ord('=') if wheel_up else ord('-'))
+        if kind in ('sel', 'scroll'):
+            _scroll_viewport(mx, stdscr, -1 if wheel_up else 1)
             return True
-        strip_at(mx, what[1])
-        mx.row = row_index('level')
-        return handle(stdscr, mx,
-                      curses.KEY_PPAGE if wheel_up else curses.KEY_NPAGE)
-
-    if not (state & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED
-                     | curses.BUTTON1_DOUBLE_CLICKED
-                     | getattr(curses, 'BUTTON3_PRESSED', 0)
-                     | getattr(curses, 'BUTTON3_CLICKED', 0))):
         return True
-    alt = bool(state & (getattr(curses, 'BUTTON3_PRESSED', 0)
-                        | getattr(curses, 'BUTTON3_CLICKED', 0)))
+
+    if right_down:
+        if kind == 'cell':
+            strip = strip_at(mx, what[1])
+            mx.row = what[2]
+            mx.last_click = None
+            act(stdscr, mx, strip, ROWS[mx.row], alt=True)
+            return True
+        return True
 
     if kind != 'cell':
         mx.last_click = None
@@ -1938,6 +2063,14 @@ def on_mouse(stdscr, mx, y, x, state):
         while mx.bus != what[1]:
             handle(stdscr, mx, ord('\t'))
         return True
+    if kind == 'scroll':
+        _scroll_viewport(mx, stdscr, what[1])
+        return True
+    if kind == 'revx':
+        return handle(stdscr, mx, ord('t'))
+    if kind == 'route':
+        return handle(stdscr, mx,
+                      ord('o') if what[1] == 'ReverbOutput' else ord('O'))
     if kind == 'sel':
         strip_at(mx, what[1])
         return True
@@ -1953,7 +2086,7 @@ def on_mouse(stdscr, mx, y, x, state):
         target = (mx.sel, mx.row)
         if mx.last_click == target or state & curses.BUTTON1_DOUBLE_CLICKED:
             mx.last_click = None
-            act(stdscr, mx, strip, ROWS[mx.row], alt=alt)
+            act(stdscr, mx, strip, ROWS[mx.row], alt=False)
         else:
             mx.last_click = target
         return True
@@ -1963,10 +2096,12 @@ def on_mouse(stdscr, mx, y, x, state):
         mx.row = row_index('level')
         why = knob_refusal(mx, strip)
         if why:
+            mx.drag = None
             mx.say(why, 2.5)
             return True
         spec = mx.bus_spec(strip, 'Volume')
         if spec:
+            mx.drag = ('fader', i, top, height)
             mx.put(spec, linked_channels(mx, strip, 'level'),
                    fader_value(spec, y, top, height))
         return True
@@ -2046,15 +2181,6 @@ def handle(stdscr, mx, key):
             mx.put(vol, lvl_chs, 103)
         elif key == curses.KEY_END:
             mx.put(vol, lvl_chs, 0)
-
-    elif key in (ord(','), ord('.'), ord('/')):
-        spec = mx.spec('MixBalance')
-        if not BUSES[mx.bus].knob:
-            mx.say('MIX is a monitor control - it is on the MAIN page')
-        elif key == ord('/'):
-            mx.put(spec, [0], 0)
-        else:
-            mx.bump(spec, [0], -4 if key == ord(',') else 4)
 
     elif key == ord('m'):
         spec = mx.bus_spec(strip, 'Mute')
@@ -2153,11 +2279,7 @@ def run(stdscr, mx):
         except curses.error:
             pass
     stdscr.nodelay(True)
-    try:
-        curses.mousemask(curses.ALL_MOUSE_EVENTS)
-        curses.mouseinterval(120)
-    except curses.error:
-        pass
+    urpanel.enable_mouse()
     if mx.connected:
         mx.reader.trigger.set()
     last_ka = 0.0
@@ -2177,19 +2299,17 @@ def run(stdscr, mx):
             if key == curses.KEY_RESIZE:
                 continue
             if key == curses.KEY_MOUSE:
-                try:
-                    _, cx, cy, _, state = curses.getmouse()
-                except curses.error:
-                    continue
-                if not on_mouse(stdscr, mx, cy, cx, state):
-                    return
+                for cy, cx, state in urpanel.drain_mouse():
+                    if not on_mouse(stdscr, mx, cy, cx, state):
+                        return
                 continue
             mx.last_click = None      # a key ends any click-in-progress
+            mx.drag = None
             if not handle(stdscr, mx, key):
                 return
     finally:
+        urpanel.disable_mouse()
         try:
-            curses.mousemask(0)
             curses.curs_set(1)
         except curses.error:
             pass

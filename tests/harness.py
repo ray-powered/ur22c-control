@@ -77,6 +77,17 @@ class Tui:
         os.write(self.fd, seq.encode())
         self.pump(seconds)
 
+    def drag(self, y0, x0, y1, x1, button=0, steps=3, seconds=0.45):
+        """Send an SGR button press, intermediate drag reports, and release."""
+        seq = '\033[<%d;%d;%dM' % (button, x0 + 1, y0 + 1)
+        for s in range(1, max(1, steps) + 1):
+            xi = int(round(x0 + (x1 - x0) * s / float(max(1, steps))))
+            yi = int(round(y0 + (y1 - y0) * s / float(max(1, steps))))
+            seq += '\033[<%d;%d;%dM' % (button + 32, xi + 1, yi + 1)
+        seq += '\033[<%d;%d;%dm' % (button, x1 + 1, y1 + 1)
+        os.write(self.fd, seq.encode())
+        self.pump(seconds)
+
     def at(self, needle):
         """(row, column) of the first occurrence of needle, or None."""
         for y, l in enumerate(self.lines()):

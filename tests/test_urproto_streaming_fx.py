@@ -833,6 +833,11 @@ def test_the_refusals_live_under_the_surfaces_not_on_them():
         check('+48V is refused at the transport', False, 'it was sent')
     except urproto.RefusedWrite as exc:
         check('+48V is refused at the transport', True, str(exc)[:40])
+    try:
+        ur.MIDISendChangeParameterValue(352, 0)
+        check('MixBalance is refused at the transport', False, 'it was sent')
+    except urproto.RefusedWrite as exc:
+        check('MixBalance is refused at the transport', True, str(exc)[:40])
     check('and nothing went out', not ur.midi_out.sent,
           '%r' % (ur.midi_out.sent,))
 
