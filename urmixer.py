@@ -74,6 +74,8 @@ def device_sample_rate(root='/proc/asound', alsa_card=None):
 STRIP_W = 11            # columns per channel strip
 GUTTER = 9              # columns of row labels down the left
 MIX_W = 13              # cells in the MIX crossfader readout
+REV_W = 13              # preferred cells in the REV-X time slider
+REV_MIN_W = 5           # minimum slider width before falling back to text only
 FADER_MIN_H = 6
 MIN_W = GUTTER + 2 * STRIP_W + 5   # 2 strips + gutter + scroll indicator (36)
 MIN_H = 16                         # 3 header + 2 names + 1 row + gap + fader(6) + 3 footer
@@ -1369,35 +1371,70 @@ def draw(stdscr, mx):
         else curses.color_pair(6))
 
     # Row 2: active REV-X routing and MIX balance; highlight targets not on this bus.
-    x = 1
     rv_type = labels_of(mx.spec('ReverbType')).get(
         mx.get(mx.spec('ReverbType')), '?')
-    x0 = x
-    x = put_field(stdscr, w, 2, x, 'REV-X %s %s'
-                  % (rv_type, fmt_rev_time(mx.get(mx.spec('ReverbTime')))),
-                  curses.color_pair(6))
-    if x > x0:
-        mx.hit(2, 2, x0, max(x0, x - 3), ('revx',))
+    rt_spec = mx.spec('ReverbTime')
+    rt = mx.get(rt_spec, 0)
+    rv_head = 'REV-X %s' % rv_type
+    rv_time_str = fmt_rev_time(rt)
+    route_items = []
     for name, arrow in (('ReverbOutput', 'rev→'), ('MonitorSource', 'ears→')):
         _, target = mx.route(name)
-        x0 = x
-        x = put_field(stdscr, w, 2, x,
-                      arrow + (target.label if target else '?'),
-                      (curses.color_pair(4) | curses.A_BOLD) if target is bus
-                      else (curses.color_pair(2) | curses.A_BOLD))
-        if x > x0:
-            mx.hit(2, 2, x0, max(x0, x - 3), ('route', name))
+        route_items.append((name, target, arrow + (target.label if target else '?')))
 
     mix_spec = mx.spec('MixBalance')
+    mix_str = ''
     if bus.knob and mix_spec:
         mv = mx.get(mix_spec, 0)
         bar = list('-' * MIX_W)
         if mv is not None:
             lo, hi = mix_spec[P_MIN], mix_spec[P_MAX]
             bar[round((mv - lo) * (MIX_W - 1) / (hi - lo))] = '#'
-        mix_x = max(x, 46)
         mix_str = 'MIX  INPUT %s DAW  %s' % (
             ''.join(bar), '?' if mv is None else '%+d' % mv)
+
+    fixed_no_mix = (1 + len(rv_head) + 1 + len(rv_time_str)
+                    + sum(3 + len(lbl) for _, _, lbl in route_items))
+    mix_fits = bool(mix_str) and (max(fixed_no_mix + 3, 46) + len(mix_str) <= w - 1)
+    fixed = fixed_no_mix + ((3 + len(mix_str)) if mix_fits else 0)
+    slack = (w - 1) - fixed
+    rev_w = min(REV_W, slack - 1) if (rt_spec and slack - 1 >= REV_MIN_W) else 0
+
+    x = 1
+    if rev_w >= REV_MIN_W:
+        x0 = x
+        x = put_field(stdscr, w, 2, x, rv_head, curses.color_pair(6), gap=1)
+        if x > x0:
+            mx.hit(2, 2, x0, x0 + len(rv_head) - 1, ('revx',))
+        bar_x0 = x
+        put(stdscr, 2, bar_x0, '-' * rev_w, curses.color_pair(6))
+        if rt is not None:
+            lo, hi = rt_spec[P_MIN], rt_spec[P_MAX]
+            pos = int(round((rt - lo) * (rev_w - 1) / float(hi - lo)))
+            pos = max(0, min(rev_w - 1, pos))
+            put(stdscr, 2, bar_x0 + pos, '#',
+                curses.color_pair(4) | curses.A_BOLD)
+        mx.hit(2, 2, bar_x0, bar_x0 + rev_w - 1, ('rev_time', bar_x0, rev_w))
+        val_x0 = bar_x0 + rev_w + 1
+        x = put_field(stdscr, w, 2, val_x0, rv_time_str, curses.color_pair(6))
+        if x > val_x0:
+            mx.hit(2, 2, val_x0, val_x0 + len(rv_time_str) - 1, ('rev_time_val',))
+    else:
+        x0 = x
+        x = put_field(stdscr, w, 2, x, '%s %s' % (rv_head, rv_time_str),
+                      curses.color_pair(6))
+        if x > x0:
+            mx.hit(2, 2, x0, max(x0, x - 3), ('revx',))
+    for name, target, lbl in route_items:
+        x0 = x
+        x = put_field(stdscr, w, 2, x, lbl,
+                      (curses.color_pair(4) | curses.A_BOLD) if target is bus
+                      else (curses.color_pair(2) | curses.A_BOLD))
+        if x > x0:
+            mx.hit(2, 2, x0, max(x0, x - 3), ('route', name))
+
+    if mix_str:
+        mix_x = max(x, 46)
         put_field(stdscr, w, 2, mix_x, mix_str,
                   curses.color_pair(2) | curses.A_BOLD)
 
@@ -1610,7 +1647,7 @@ HELP = [
     ('', 'Mouse:'),
     ('click', 'select strip, cell, tab, route, or «/» scroll'),
     ('click again / r-click', 'primary action / secondary (FX bypass, solo)'),
-    ('click / drag fader', 'set or drag fader level'),
+    ('click / drag', 'set or drag fader level or REV-X time'),
     ('wheel', 'adjust fader / pan / rev / REV-X (Shift selects text)'),
     ('', ''),
     ('?  q', 'show this help / quit'),
@@ -1963,6 +2000,15 @@ def fader_value(spec, y, top, height):
     return int(round(lo + max(0.0, min(1.0, frac)) * (hi - lo)))
 
 
+def slider_value(spec, x, bar_x0, bar_w):
+    """Map horizontal slider column x to parameter value."""
+    lo, hi = spec[P_MIN], spec[P_MAX]
+    if bar_w <= 1:
+        return lo
+    frac = max(0.0, min(1.0, (x - bar_x0) / float(bar_w - 1)))
+    return int(round(lo + frac * (hi - lo)))
+
+
 def _scroll_viewport(mx, stdscr, step):
     """Scroll horizontal strip viewport by `step` columns and keep sel visible."""
     w = stdscr.getmaxyx()[1] if stdscr is not None else 80
@@ -2003,6 +2049,11 @@ def on_mouse(stdscr, mx, y, x, state):
                     if spec:
                         mx.put(spec, linked_channels(mx, strip, 'level'),
                                fader_value(spec, y, top, height))
+            elif drag[0] == 'rev_time':
+                _, bar_x0, bar_w = drag
+                spec = mx.spec('ReverbTime')
+                if spec:
+                    mx.put(spec, [0], slider_value(spec, x, bar_x0, bar_w))
         return True
 
     wheel_up = state & urpanel.MOUSE_WHEEL_UP
@@ -2041,7 +2092,7 @@ def on_mouse(stdscr, mx, y, x, state):
             strip_at(mx, what[1])
             mx.row = what[2]
             return handle(stdscr, mx, ord('R') if wheel_up else ord('r'))
-        if kind == 'revx':
+        if kind in ('revx', 'rev_time', 'rev_time_val'):
             return handle(stdscr, mx, ord('=') if wheel_up else ord('-'))
         if kind in ('sel', 'scroll'):
             _scroll_viewport(mx, stdscr, -1 if wheel_up else 1)
@@ -2068,6 +2119,13 @@ def on_mouse(stdscr, mx, y, x, state):
         return True
     if kind == 'revx':
         return handle(stdscr, mx, ord('t'))
+    if kind == 'rev_time':
+        _, bar_x0, bar_w = what
+        spec = mx.spec('ReverbTime')
+        if spec:
+            mx.drag = ('rev_time', bar_x0, bar_w)
+            mx.put(spec, [0], slider_value(spec, x, bar_x0, bar_w))
+        return True
     if kind == 'route':
         return handle(stdscr, mx,
                       ord('o') if what[1] == 'ReverbOutput' else ord('O'))

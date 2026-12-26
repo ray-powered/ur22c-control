@@ -1504,7 +1504,25 @@ def test_mouse_drag_scroll_routes_and_menus():
             # Restore bypass
             m.click(fy, m.strip_x(0), button=2)
 
-        # 2. Clicking rev→ / ears→ toggles routing; MIX bar is read-only hardware status
+        # 2. REV-X time slider click/drag/type menu, rev→ toggle, and read-only MIX bar
+        rv_spot = m.at('REV-X Hall ')
+        check('REV-X slider is rendered on row 2', rv_spot is not None, m.lines()[2])
+        if rv_spot is not None:
+            rv_bar_x0 = rv_spot[1] + len('REV-X Hall ')
+            rv_bar = m.lines()[2][rv_bar_x0:rv_bar_x0 + urmixer.REV_W]
+            check('REV-X slider contains thumb marker #', '#' in rv_bar, repr(rv_bar))
+            m.drag(2, rv_bar_x0, 2, rv_bar_x0 + urmixer.REV_W - 1, steps=4)
+            check('dragging REV-X slider right sets 29.0s',
+                  '29.0s' in m.lines()[2], m.lines()[2])
+            m.drag(2, rv_bar_x0 + urmixer.REV_W - 1, 2, rv_bar_x0, steps=4)
+            check('dragging REV-X slider left sets 0.29s',
+                  '0.29s' in m.lines()[2], m.lines()[2])
+            m.click(2, rv_spot[1] + 2)
+            check('clicking REV-X Hall opens REV-X TYPE menu',
+                  'REV-X TYPE' in '\n'.join(m.lines()), '')
+            m.click(0, 0)
+            check('clicking outside closes REV-X TYPE menu',
+                  'REV-X TYPE' not in '\n'.join(m.lines()), '')
         rev_spot = m.at('rev→MAIN')
         check('rev→MAIN is visible on row 2', rev_spot is not None, m.lines()[2])
         if rev_spot is not None:
