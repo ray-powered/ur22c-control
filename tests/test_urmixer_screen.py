@@ -1621,6 +1621,74 @@ def test_mouse_drag_scroll_routes_and_menus():
         m2.close()
 
 
+def test_scroll_direction_setting_in_urmixer():
+    """urmixer defaults to natural/touchpad scroll and persists independent toggle."""
+    import json, shutil, tempfile, urmixer
+    cfg_dir = tempfile.mkdtemp(prefix='urmixer-wheel-')
+    m = None
+    try:
+        m = Mixer(env={'UR22C_CONFIG_DIR': cfg_dir})
+        # Switch to STREAMING so DAW fader is movable
+        m.send('\t', 0.5)
+        daw = next(i for i, s in enumerate(urmixer.STRIPS) if s.key == 'daw')
+        rows = m.fader_rows(daw)
+        check('DAW fader rows visible for scroll test', len(rows) > 4, repr(rows))
+        if rows:
+            mid_y = rows[len(rows) // 2]
+            m.click(mid_y, m.strip_x(daw))
+            db0 = _db(m.grid_row('LEVEL')[daw])
+            m.click(mid_y, m.strip_x(daw), button=65)
+            db_dn = _db(m.grid_row('LEVEL')[daw])
+            check('default natural scroll: button=65 raises DAW fader',
+                  db_dn > db0, '%.2f -> %.2f' % (db0, db_dn))
+            m.click(mid_y, m.strip_x(daw), button=64)
+            db_up = _db(m.grid_row('LEVEL')[daw])
+            check('default natural scroll: button=64 lowers DAW fader',
+                  db_up < db_dn, '%.2f -> %.2f' % (db_dn, db_up))
+
+        m.send('S', 1.0)
+        scr = '\n'.join(m.lines())
+        check('urmixer Settings shows Scroll direction = natural (touchpad)',
+              'Scroll direction' in scr and 'natural (touchpad)' in scr, scr)
+        m.send('jj\r', 0.5)
+        scr = '\n'.join(m.lines())
+        check('urmixer Scroll direction toggles to standard (mouse)',
+              'standard (mouse)' in scr, scr)
+        m.send('q', 0.4)
+
+        if rows:
+            mid_y = rows[len(rows) // 2]
+            m.click(mid_y, m.strip_x(daw))
+            db0 = _db(m.grid_row('LEVEL')[daw])
+            m.click(mid_y, m.strip_x(daw), button=64)
+            db_up = _db(m.grid_row('LEVEL')[daw])
+            check('standard scroll: button=64 raises DAW fader',
+                  db_up > db0, '%.2f -> %.2f' % (db0, db_up))
+            m.click(mid_y, m.strip_x(daw), button=65)
+            db_dn = _db(m.grid_row('LEVEL')[daw])
+            check('standard scroll: button=65 lowers DAW fader',
+                  db_dn < db_up, '%.2f -> %.2f' % (db_up, db_dn))
+        m.send('q', 0.4)
+        m.close()
+        m = None
+
+        saved = json.load(open(os.path.join(cfg_dir, 'settings.json')))
+        check('settings.json persisted mixer_wheel_natural=False and kept fx_wheel_natural=True',
+              saved.get('mixer_wheel_natural') is False
+              and saved.get('fx_wheel_natural') is True, repr(saved))
+
+        m = Mixer(env={'UR22C_CONFIG_DIR': cfg_dir})
+        m.send('S', 1.0)
+        scr = '\n'.join(m.lines())
+        check('urmixer Scroll direction reloads as standard (mouse)',
+              'standard (mouse)' in scr, scr)
+        m.send('qq', 0.4)
+    finally:
+        if m is not None:
+            m.close()
+        shutil.rmtree(cfg_dir, ignore_errors=True)
+
+
 if __name__ == '__main__':
     # What the crossfader reads at half travel, from urmixer's own measured
     # taper - the fader table is not a straight line and 64 is not -28 dB.
@@ -1664,6 +1732,7 @@ if __name__ == '__main__':
     test_too_small_terminal_locks_until_resized()
     test_linked_inputs_merge_like_dspmixfx()
     test_mouse_drag_scroll_routes_and_menus()
+    test_scroll_direction_setting_in_urmixer()
     print()
     if FAILURES:
         print('%d failed: %s' % (len(FAILURES), ', '.join(FAILURES)))

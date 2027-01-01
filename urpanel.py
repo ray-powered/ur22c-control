@@ -36,6 +36,19 @@ MOUSE_WHEEL_UP = curses.BUTTON4_PRESSED
 MOUSE_WHEEL_DOWN = getattr(curses, 'BUTTON5_PRESSED', 0)
 MOUSE_MOTION = getattr(curses, 'REPORT_MOUSE_POSITION', 0)
 
+_INVERT_WHEEL = True
+
+
+def set_invert_wheel(enabled):
+    """Configure whether drain_mouse() swaps wheel up/down (True = natural/touchpad)."""
+    global _INVERT_WHEEL
+    _INVERT_WHEEL = bool(enabled)
+
+
+def get_invert_wheel():
+    """Return True when wheel events use natural/touchpad direction."""
+    return _INVERT_WHEEL
+
 
 def enable_mouse():
     """Enable SGR click and button-drag reporting with zero click delay."""
@@ -72,6 +85,12 @@ def drain_mouse():
             _, cx, cy, _, state = curses.getmouse()
         except curses.error:
             break
+        if (_INVERT_WHEEL
+                and bool(state & MOUSE_WHEEL_UP) != bool(state & MOUSE_WHEEL_DOWN)):
+            if state & MOUSE_WHEEL_UP:
+                state = (state & ~MOUSE_WHEEL_UP) | MOUSE_WHEEL_DOWN
+            else:
+                state = (state & ~MOUSE_WHEEL_DOWN) | MOUSE_WHEEL_UP
         events.append((cy, cx, state))
     return events
 

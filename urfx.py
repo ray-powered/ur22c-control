@@ -756,6 +756,13 @@ def settings_rows(app):
                       if prompt_mode == 'ask' else 'always restore'),
             'note': 'Ask y/n or restore silently when hardware resets to defaults',
         })
+    natural = bool(app.settings.get('fx_wheel_natural', True))
+    rows.append({
+        'key': 'fx_wheel_natural',
+        'label': 'Scroll direction',
+        'value': 'natural (touchpad)' if natural else 'standard (mouse)',
+        'note': 'Touchpad/phone natural scroll vs standard mouse wheel',
+    })
     return rows
 
 
@@ -776,6 +783,11 @@ def settings_act(app, item):
         mode = app.settings.get('pitchfix_prompt', 'ask')
         app.say('Restore prompt: %s'
                 % ('ask before restoring' if mode == 'ask' else 'always restore'))
+    elif key == 'fx_wheel_natural':
+        new_val = app.toggle_fx_wheel_natural()
+        urpanel.set_invert_wheel(new_val)
+        app.say('Scroll direction: %s'
+                % ('natural (touchpad)' if new_val else 'standard (mouse)'))
 
 
 def open_settings(stdscr, app, row=0):
@@ -1189,6 +1201,7 @@ def run(stdscr, app):
     except (AttributeError, curses.error):
         pass
     urpanel.enable_mouse()
+    urpanel.set_invert_wheel(bool(app.settings.get('fx_wheel_natural', True)))
     app.mouse_drag = None
     if curses.has_colors():
         curses.start_color()

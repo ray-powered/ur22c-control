@@ -641,11 +641,13 @@ def default_settings():
     return {
         'pitchfix_cache': False,
         'pitchfix_prompt': 'ask',
+        'mixer_wheel_natural': True,
+        'fx_wheel_natural': True,
     }
 
 
 def load_settings(path=None):
-    """Load local urfx settings; fall back cleanly to defaults."""
+    """Load local urfx/urmixer settings; fall back cleanly to defaults."""
     out = default_settings()
     target = urbulk.config_path('settings.json') if path is None else path
     raw = urbulk.read_json_dict(target)
@@ -653,11 +655,15 @@ def load_settings(path=None):
         out['pitchfix_cache'] = raw['pitchfix_cache']
     if raw.get('pitchfix_prompt') in ('ask', 'auto'):
         out['pitchfix_prompt'] = raw['pitchfix_prompt']
+    if isinstance(raw.get('mixer_wheel_natural'), bool):
+        out['mixer_wheel_natural'] = raw['mixer_wheel_natural']
+    if isinstance(raw.get('fx_wheel_natural'), bool):
+        out['fx_wheel_natural'] = raw['fx_wheel_natural']
     return out
 
 
 def save_settings(settings, path=None):
-    """Persist local urfx settings via temp file, fsync, and replace."""
+    """Persist local urfx/urmixer settings via temp file, fsync, and replace."""
     target = urbulk.config_path('settings.json') if path is None else path
     if not target:
         return
@@ -666,7 +672,19 @@ def save_settings(settings, path=None):
         clean['pitchfix_cache'] = settings['pitchfix_cache']
     if settings.get('pitchfix_prompt') in ('ask', 'auto'):
         clean['pitchfix_prompt'] = settings['pitchfix_prompt']
+    if isinstance(settings.get('mixer_wheel_natural'), bool):
+        clean['mixer_wheel_natural'] = settings['mixer_wheel_natural']
+    if isinstance(settings.get('fx_wheel_natural'), bool):
+        clean['fx_wheel_natural'] = settings['fx_wheel_natural']
     urbulk.write_json_file(target, {'version': 1, **clean})
+
+
+def update_settings(patch, path=None):
+    """Merge `patch` into on-disk settings.json and persist atomically."""
+    cur = load_settings(path)
+    cur.update(patch)
+    save_settings(cur, path)
+    return cur
 
 
 def load_pitchfix_cache(unit, path=None):
@@ -1668,7 +1686,11 @@ class App:
 
     def save_settings(self):
         if self.settings_path:
-            save_settings(self.settings, self.settings_path)
+            update_settings({
+                'pitchfix_cache': self.settings.get('pitchfix_cache', False),
+                'pitchfix_prompt': self.settings.get('pitchfix_prompt', 'ask'),
+                'fx_wheel_natural': self.settings.get('fx_wheel_natural', True),
+            }, self.settings_path)
 
     def set_pitchfix_cache_enabled(self, enabled):
         self.settings['pitchfix_cache'] = bool(enabled)
@@ -1685,6 +1707,12 @@ class App:
         cur = self.settings.get('pitchfix_prompt', 'ask')
         self.settings['pitchfix_prompt'] = 'auto' if cur == 'ask' else 'ask'
         self.save_settings()
+
+    def toggle_fx_wheel_natural(self):
+        new_val = not bool(self.settings.get('fx_wheel_natural', True))
+        self.settings['fx_wheel_natural'] = new_val
+        self.save_settings()
+        return new_val
 
     def pitchfix_inputs(self, ensure=False):
         """Return input indices currently holding Pitch Fix in an FX slot."""

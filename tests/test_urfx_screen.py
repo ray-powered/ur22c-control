@@ -1372,6 +1372,93 @@ def test_mouse_direct_chips_drag_header_and_modal():
         t.send('q', 0.3)
 
 
+def test_scroll_direction_setting_in_urfx():
+    """urfx defaults to natural/touchpad scroll and persists independent toggle."""
+    cfg_dir = tempfile.mkdtemp(prefix='urfx-wheel-')
+    old_env = os.environ.get('UR22C_CONFIG_DIR')
+    os.environ['UR22C_CONFIG_DIR'] = cfg_dir
+    t = None
+    try:
+        def raw_val(fx):
+            line = foot(fx)
+            if ' -> ' in line:
+                return int(line.split(' -> ')[1].split()[0])
+            if 'raw ' in line:
+                return int(line.split('raw ')[1].split()[0])
+            return None
+
+        t = Fx('--offline', '-M', 'ur22c')
+        t.goto_unit('chstrip')
+        atk = t.at('ATTACK')
+        check('ATTACK knob visible for scroll test', atk is not None, t.lines()[0])
+        if atk is not None:
+            t.click(atk[0], atk[1])
+            t.click(atk[0], atk[1])  # pick up
+            r0 = raw_val(t)
+            t.click(atk[0], atk[1], button=65)
+            r_dn = raw_val(t)
+            check('default natural scroll: button=65 increases held ATTACK',
+                  r0 is not None and r_dn is not None and r_dn > r0,
+                  '%r -> %r' % (r0, r_dn))
+            t.click(atk[0], atk[1], button=64)
+            r_up = raw_val(t)
+            check('default natural scroll: button=64 decreases held ATTACK',
+                  r_dn is not None and r_up is not None and r_up < r_dn,
+                  '%r -> %r' % (r_dn, r_up))
+            t.send('\x1b', 0.3)
+
+        # Open FX MENU > Settings (Pitch Fix cache is off, so Scroll direction is row 1)
+        t.send('mjjjjj\r', 1.2)
+        scr = '\n'.join(t.lines())
+        check('urfx Settings shows Scroll direction = natural (touchpad)',
+              'Scroll direction' in scr and 'natural (touchpad)' in scr, scr)
+        t.send('j\r', 0.5)
+        scr = '\n'.join(t.lines())
+        check('Scroll direction toggles to standard (mouse)',
+              'standard (mouse)' in scr, scr)
+        t.send('q', 0.4)
+
+        if atk is not None:
+            t.click(atk[0], atk[1])  # cursor is already on ATTACK, so 1 click picks it up
+            if not foot(t).startswith('HELD'):
+                t.click(atk[0], atk[1])
+            r0 = raw_val(t)
+            t.click(atk[0], atk[1], button=64)
+            r_up = raw_val(t)
+            check('standard scroll: button=64 increases held ATTACK',
+                  r0 is not None and r_up is not None and r_up > r0,
+                  '%r -> %r' % (r0, r_up))
+            t.click(atk[0], atk[1], button=65)
+            r_dn = raw_val(t)
+            check('standard scroll: button=65 decreases held ATTACK',
+                  r_up is not None and r_dn is not None and r_dn < r_up,
+                  '%r -> %r' % (r_up, r_dn))
+            t.send('\x1b', 0.3)
+        t.send('q', 0.4)
+        t.close()
+        t = None
+
+        saved = json.load(open(os.path.join(cfg_dir, 'settings.json')))
+        check('settings.json persisted fx_wheel_natural=False and kept mixer_wheel_natural=True',
+              saved.get('fx_wheel_natural') is False
+              and saved.get('mixer_wheel_natural') is True, repr(saved))
+
+        t = Fx('--offline', '-M', 'ur22c')
+        t.send('mjjjjj\r', 1.2)
+        scr = '\n'.join(t.lines())
+        check('urfx Scroll direction reloads as standard (mouse)',
+              'standard (mouse)' in scr, scr)
+        t.send('qq', 0.4)
+    finally:
+        if t is not None:
+            t.close()
+        if old_env is None:
+            os.environ.pop('UR22C_CONFIG_DIR', None)
+        else:
+            os.environ['UR22C_CONFIG_DIR'] = old_env
+        shutil.rmtree(cfg_dir, ignore_errors=True)
+
+
 if __name__ == '__main__':
     test_preset_builder_puts_device_state_first()
     print()
@@ -1425,6 +1512,7 @@ if __name__ == '__main__':
     test_streaming_gate_comp_ducker_curves_react()
     test_oneknob_guard_opens_modal_popup()
     test_mouse_direct_chips_drag_header_and_modal()
+    test_scroll_direction_setting_in_urfx()
     print()
     if FAILURES:
         print('%d failed: %s' % (len(FAILURES), ', '.join(FAILURES)))

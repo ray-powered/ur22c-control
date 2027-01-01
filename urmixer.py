@@ -20,6 +20,7 @@ from shlex import quote as shlex_quote
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import urbulk
 import urpanel
 import urproto
 from urpanel import (active_first, choose, choose_menu, draw_lock_banner,
@@ -218,7 +219,7 @@ FX_STRIPS = STRIPS + [MAIN_FX_STRIP]
 
 # --------------------------------------------------------------- backends
 from urengine import OfflineBackend as _Offline, DeviceBackend as _Device
-from urengine import card_configuration
+from urengine import card_configuration, load_settings, update_settings
 
 
 class OfflineBackend(_Offline):
@@ -362,6 +363,16 @@ class Mixer:
         self.demo_meters = demo_meters
         self.tick = 0
         self.last_key = 0.0
+        cfg_dir = os.environ.get('UR22C_CONFIG_DIR')
+        if cfg_dir:
+            self.settings_path = os.path.join(cfg_dir, 'settings.json')
+        elif getattr(backend, 'kind', None) == 'offline':
+            self.settings_path = None
+        else:
+            self.settings_path = urbulk.config_path('settings.json')
+        self.wheel_natural = bool(
+            load_settings(self.settings_path).get('mixer_wheel_natural', True)
+            if self.settings_path else True)
         self.wants = self._wants()
         self.reader = Reader(backend, self.wants)
         self.reader.start()
@@ -1642,7 +1653,7 @@ HELP = [
     ('FX 3 row', 'select STREAMING insert effect; space toggles bypass'),
     ('t  -  =', 'select REV-X type / adjust reverb time down / up'),
     ('o  O', 'toggle REV-X return bus / toggle monitor source bus'),
-    ('S', 'open settings (HPF frequency, USB card mode)'),
+    ('S', 'open settings (HPF frequency, USB card mode, scroll)'),
     ('', ''),
     ('', 'Mouse:'),
     ('click', 'select strip, cell, tab, route, or «/» scroll'),
@@ -1697,7 +1708,7 @@ def input_only(mx, strip):
 
 HERE_DIR = os.path.dirname(os.path.abspath(__file__))
 VENDOR_CFG_SH = os.path.join(HERE_DIR, 'udev', 'vendor-config.sh')
-from urengine import card_configuration          # noqa: E402
+from urengine import card_configuration, load_settings, update_settings          # noqa: E402
 
 
 def run_outside_curses(stdscr, argv, prompt):
@@ -1745,6 +1756,11 @@ def settings_rows(mx):
         {'key': 'card', 'label': 'Card mode', 'value': cfg_text, 'raw': cfg,
          'host': True,
          'note': 'USB mode; re-enumerates device (requires sudo)'},
+        {'key': 'wheel', 'label': 'Scroll direction',
+         'value': ('natural (touchpad)' if getattr(mx, 'wheel_natural', True)
+                   else 'standard (mouse)'),
+         'host': True,
+         'note': 'Touchpad/phone natural scroll vs standard mouse wheel'},
     ]
 
 
@@ -1860,6 +1876,17 @@ def ask(stdscr, question, lines):
 
 
 def settings_act(stdscr, mx, row, direction):
+    if row['key'] == 'wheel':
+        mx.wheel_natural = not bool(getattr(mx, 'wheel_natural', True))
+        urpanel.set_invert_wheel(mx.wheel_natural)
+        if getattr(mx, 'settings_path', None):
+            update_settings({'mixer_wheel_natural': mx.wheel_natural},
+                            mx.settings_path)
+        mx.say('Scroll direction: %s'
+               % ('natural (touchpad)' if mx.wheel_natural
+                  else 'standard (mouse)'))
+        return
+
     if row['key'] == 'hpf':
         spec = row['spec']
         if spec is None:
@@ -2338,6 +2365,7 @@ def run(stdscr, mx):
             pass
     stdscr.nodelay(True)
     urpanel.enable_mouse()
+    urpanel.set_invert_wheel(getattr(mx, 'wheel_natural', True))
     if mx.connected:
         mx.reader.trigger.set()
     last_ka = 0.0
